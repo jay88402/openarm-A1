@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""
+follower_lerobot_common.py - 筆電（收資料）與桌機（寫資料集）共用的模組。
+
+拆分原因：
+  - 收資料改為雙機架構後，桌機端的 writer service（follower_dataset_writer_server.py）
+    需要 Config 與 LeRobotWriter，但不能去 import 會啟動 tkinter/ROS 的 GUI 檔。
+  - 因此把「兩台機器都要用」的東西集中在此：
+      * Config           —— 關節/相機/資料集設定（純資料，無副作用）
+      * LeRobotWriter    —— 封裝 LeRobotDataset 的建立/載入/寫入（只有桌機用到）
+      * ZMQ 線路協定工具 —— send_obj/recv_obj（pickle over zmq）、jpeg_encode/jpeg_decode
+
+筆電端只 import Config + jpeg/線路工具（不需要 lerobot）；桌機端才 import LeRobotWriter。
+"""
+
+import inspect
+import os
+import pickle  # nosec  内部 LAN、自控兩端
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+# ==========================================
+# 配置參數（筆電/桌機共用）
+# ==========================================
+
+class Config:
+    # 關節配置（Follower 雙臂）
+    LEFT_JOINT_NAMES = [
+        "follower_left_joint1", "follower_left_joint2", "follower_left_joint3", "follower_left_joint4",
+        "follower_left_joint5", "follower_left_joint6", "follower_left_joint7", "follower_left_gripper"
+    ]
+
+    RIGHT_JOINT_NAMES = [
+        "follower_right_joint1", "follower_right_joint2", "follower_right_joint3", "follower_right_joint4",
+        "follower_right_joint5", "follower_right_joint6", "follower_right_joint7", "follower_right_gripper"
+    ]
+
+    ALL_JOINT_NAMES = LEFT_JOINT_NAMES + RIGHT_JOINT_NAMES
+
+    NUM_JOINTS = 16  # 左右各 8 個
+    NUM_JOINTS_PER_ARM = 8
+
+    # ROS2 Topics - 訂閱 Follower 狀態（state 來源）
+    LEFT_STATE_TOPIC = "/follower_left_state"
+    RIGHT_STATE_TOPIC = "/follower_right_state"
+
+    # ROS2 Topic - 訂閱 Leader 指令（action 來源 = 真實關節角 θ）
+    # leader_dual_arm_ros2_publisher.py 把 J1-J7 發布到 /arm_command（左右交錯順序）
+    LEADER_COMMAND_TOPIC  = "/arm_command"
+    # 夾爪 action：leader 發布的原始夾爪角度（J8，openarm_left/right_finger_joint1）
+    GRIPPER_COMMAND_TOPIC = "/gripper_command"
+    # 夾爪 state 來自夾爪控制器的實測回饋（follower_gripper_node.py 發布）
+    GRIPPER_STATE_TOPIC   = "/follower_gripper_state"
+
+    # Leader 指令關節名 → action 16 維索引（canonical：左 8 + 右 8，對齊 ALL_JOINT_NAMES）。
+    # 夾爪（index 7, 15）由 GRIPPER_COMMAND_TOPIC 填入，不在此表。
+    LEADER_TO_ACTION_INDEX = {
+        "openarm_left_joint1": 0, "openarm_left_joint2": 1, "openarm_left_joint3": 2,
+        "openarm_left_joint4": 3, "openarm_left_joint5": 4, "openarm_left_joint6": 5,
+        "openarm_left_joint7": 6,
+        "openarm_right_joint1": 8, "openarm_right_joint2": 9, "openarm_right_joint3": 10,
+        "openarm_right_joint4": 11, "openarm_right_joint5": 12, "openarm_right_joint6": 13,
+        "openarm_right_joint7": 14,
+    }
+
+    # 相機在 LeRobot 資料集中的特徵鍵名（observation.images.<key>）
+    LEFT_GRIPPER_CAM_KEY = "left_gripper"
+    RIGHT_GRIPPER_CAM_KEY = "right_gripper"
+    SIDE_CAM_KEY = "side"
+
+    # === USB 相機設定（cv2.VideoCapture 直抓）=====================================
+    # key → 裝置索引（int，如 0/1/2）或路徑（如 "/dev/video0"），None 表示自動指派。
+    #   - 填 int 或路徑字串：綁定特定裝置。
+    #   - 填 None          ：自動指派「下一台尚未被用到的」可用裝置。
+    #   - 對應不到裝置    ：該路自動停用，資料集就不含這台（不會報錯）。
+    # 不知道索引？啟動時 log 會印出偵測到的裝置清單，照著填即可。
+    USB_CAMERAS = {
+        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.1:1.0-video-index0",
+        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.3:1.0-video-index0",
+        SIDE_CAM_KEY:          "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.2:1.0-video-index0",
+    }
+
+    # 錄製設定
+    TARGET_FPS = 30
+    IMAGE_WIDTH = 640
+    IMAGE_HEIGHT = 480
+
+    # 相機擷取解析度（key→(w, h)，未列出的用 IMAGE_WIDTH x IMAGE_HEIGHT）。
+    # side 相機感光元件原生 1920x1080（16:9），直接要 4:3 會被韌體裁掉左右視野，
+    # 故以原生解析度擷取，再等比縮小＋上下補黑邊（letterbox）成 640x480。
+    CAPTURE_RESOLUTIONS = {
+        SIDE_CAM_KEY: (1920, 1080),
+    }
+
+    # LeRobot 資料集
+    DATASET_DIR = os.path.expanduser("~/follower_lerobot_dataset")
+    REPO_ID = "openarm/follower_dual"
+    ROBOT_TYPE = "openarm_dual"
+
+    # === 桌機影像編碼器（GPU 硬編）==============================================
+    # 桌機 = RTX 5070 Ti，lerobot310 內建 PyAV(ffmpeg 7.1.1) 直接支援下列 NVENC，不需另裝程式。
+    #   - "hevc_nvenc"：H.265，實測檔案約 h264 的一半、編碼更快、可正常解碼（預設，重視省空間）
+    #   - "h264_nvenc"：H.264，相容性最高（瀏覽器/HF viewer 都能播），檔案較大
+    #   - "auto"      ：讓 lerobot 自動挑硬編（0.4.4 會選到 h264_nvenc），無 GPU 則 fallback 軟編
+    #   - "libsvtav1" ：純 CPU 軟編（無 GPU 時的保底）
+    # 注意：av1_nvenc 這台 GPU 有、但 lerobot 0.4.4 不接受（要升 0.5.x），故未列。
+    VIDEO_CODEC = "hevc_nvenc"
+
+    # 預設任務
+    DEFAULT_TASK = "dual arm manipulation task"
+
+    # === 雙機收集：桌機 writer service 的預設位址（host:port）====================
+    # 筆電端連這台桌機；可用 --server 覆寫。桌機端 bind 用 --bind（預設 0.0.0.0:此port）。
+    REMOTE_WRITER = "127.0.0.1:5556"
+
+    # 桌機編碼佇列積壓 ≥ 此段數時，筆電端在儲存後跳警告（提醒操作者稍等讓桌機消化）。
+    QUEUE_WARN_THRESHOLD = 5
+
+
+# ==========================================
+# ZMQ 線路協定工具（pickle over zmq + JPEG 影像）
+# ==========================================
+
+JPEG_QUALITY = 90  # 上行影像 JPEG 品質（桌機解碼後才用 GPU 編 h264）
+
+
+def jpeg_encode(img, quality=JPEG_QUALITY):
+    """RGB uint8 np.ndarray → JPEG bytes。失敗回 None。"""
+    if img is None:
+        return None
+    # cv2 以 BGR 存檔；影像在收集端是 RGB，先轉回 BGR 再編碼，桌機 decode 後轉回 RGB。
+    bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+    return buf.tobytes() if ok else None
+
+
+def jpeg_decode(buf):
+    """JPEG bytes → RGB uint8 np.ndarray。buf 為 None 時回 None。"""
+    if buf is None:
+        return None
+    arr = np.frombuffer(buf, dtype=np.uint8)
+    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if bgr is None:
+        return None
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def send_obj(sock, obj):
+    """把 python 物件 pickle 後透過 zmq socket 送出。"""
+    sock.send(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+
+
+def recv_obj(sock):
+    """從 zmq socket 收一則訊息並 unpickle。"""
+    return pickle.loads(sock.recv())  # nosec  内部 LAN、自控兩端
+
+
+# ==========================================
+# LeRobot 資料集封裝（只有桌機 writer service 會用到）
+# ==========================================
+
+# 相容新舊匯入路徑（2025 後移除了 `common` 層級）。延遲到桌機端 import 才觸發，
+# 筆電端只 import Config / jpeg 工具時不需要 lerobot。
+def _load_lerobot_dataset():
+    last_err = None
+    for _path in (
+        "lerobot.datasets.lerobot_dataset",
+        "lerobot.common.datasets.lerobot_dataset",
+    ):
+        try:
+            _mod = __import__(_path, fromlist=["LeRobotDataset"])
+            return _mod.LeRobotDataset
+        except Exception as e:  # noqa: BLE001
+            last_err = e
+    raise ImportError(f"找不到 lerobot 套件（LeRobotDataset）。請先安裝 lerobot。原始錯誤：{last_err}")
+
+
+class LeRobotWriter:
+    """封裝 LeRobotDataset 的建立 / 載入 / 寫入，並吸收新舊版 API 差異。
+
+    唯一與原 GUI 版差異：影像編碼 vcodec 由寫死的 "h264"（軟編）改為 "auto"
+    ——lerobot 0.4.4 會自動挑 NVIDIA 硬編 h264_nvenc，偵測不到硬編就 fallback libsvtav1。
+    """
+
+    def __init__(self, root, repo_id, camera_keys):
+        self.LeRobotDataset = _load_lerobot_dataset()
+        self.root = Path(root)
+        self.repo_id = repo_id
+        self.camera_keys = list(camera_keys)  # 在資料集存活期間固定
+        self.dataset = self._open_or_create()
+
+        # 偵測 add_frame / save_episode 是否接受 task 參數（版本差異）
+        self._task_in_add = 'task' in inspect.signature(self.dataset.add_frame).parameters
+        self._task_in_save = 'task' in inspect.signature(self.dataset.save_episode).parameters
+
+    def _build_features(self):
+        features = {
+            "observation.state": {
+                "dtype": "float32",
+                "shape": (Config.NUM_JOINTS,),
+                "names": Config.ALL_JOINT_NAMES,
+            },
+            "action": {
+                "dtype": "float32",
+                "shape": (Config.NUM_JOINTS,),
+                "names": Config.ALL_JOINT_NAMES,
+            },
+        }
+        for key in self.camera_keys:
+            features[f"observation.images.{key}"] = {
+                "dtype": "video",
+                "shape": (Config.IMAGE_HEIGHT, Config.IMAGE_WIDTH, 3),
+                "names": ["height", "width", "channels"],
+            }
+        return features
+
+    @staticmethod
+    def _resolve_supported_codec(vcodec):
+        """檢查此 lerobot 版本是否認得 vcodec；不認得就退回 "auto"（安全保底）。"""
+        try:
+            from lerobot.datasets.video_utils import VALID_VIDEO_CODECS
+        except Exception:  # noqa: BLE001  取不到清單就不擋，交給 lerobot 自己驗
+            return vcodec
+        if vcodec in VALID_VIDEO_CODECS:
+            return vcodec
+        print(f"[writer] 此 lerobot 版本不支援編碼器 '{vcodec}'（合法：{sorted(VALID_VIDEO_CODECS)}），"
+              f"改用 'auto'")
+        return "auto"
+
+    def _open_or_create(self):
+        info_path = self.root / "meta" / "info.json"
+        tasks_path = self.root / "meta" / "tasks.parquet"
+        # GPU 硬編選擇（Config.VIDEO_CODEC，預設 hevc_nvenc）——載入與新建共用同一組解析
+        vcodec = self._resolve_supported_codec(Config.VIDEO_CODEC)
+
+        if info_path.exists() and tasks_path.exists():
+            # 既有資料集完整 → 載入並續錄
+            print(f"載入既有 LeRobot 資料集：{self.root}")
+            try:
+                # 重要：LeRobotDataset.__init__ 的 vcodec 預設是 "libsvtav1"（CPU 軟編）。
+                # 載入既有資料集續錄時，新 episode 的編碼吃的是 self.vcodec，若不帶就會掉回
+                # 軟編 AV1，導致同一資料集編碼器混用、且失去 GPU 加速。故載入時也要指定 vcodec。
+                load_kwargs = dict(root=str(self.root))
+                init_allowed = inspect.signature(self.LeRobotDataset.__init__).parameters
+                if "vcodec" in init_allowed:
+                    load_kwargs["vcodec"] = vcodec
+                    print(f"[writer] 續錄沿用編碼器 vcodec={vcodec}")
+                elif "camera_encoder" in init_allowed:
+                    try:
+                        from lerobot.configs.video import VideoEncoderConfig
+                        load_kwargs["camera_encoder"] = VideoEncoderConfig(vcodec=vcodec)
+                        print(f"[writer] 續錄沿用編碼器 camera_encoder vcodec={vcodec}")
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[writer] 無法建立 VideoEncoderConfig，續錄用預設編碼器：{e}")
+                dataset = self.LeRobotDataset(self.repo_id, **load_kwargs)
+                # 保險：直接覆寫實例上的具體編碼器屬性（0.4.x 的 encode 路徑讀 self.vcodec）
+                if hasattr(dataset, "vcodec"):
+                    dataset.vcodec = vcodec
+                existing_cams = [
+                    k.split("observation.images.")[-1]
+                    for k in dataset.features
+                    if k.startswith("observation.images.")
+                ]
+                if existing_cams:
+                    self.camera_keys = existing_cams
+                return dataset
+            except Exception as e:
+                print(f"載入失敗：{e}")
+                print("將建立新資料集（舊目錄請手動備份或刪除後重試）")
+                raise
+
+        print(f"建立新的 LeRobot 資料集：{self.root}")
+        num_cams = max(len(self.camera_keys), 1)
+        create_kwargs = dict(
+            repo_id=self.repo_id,
+            fps=Config.TARGET_FPS,
+            root=str(self.root),
+            robot_type=Config.ROBOT_TYPE,
+            features=self._build_features(),
+            use_videos=True,
+            image_writer_processes=0,
+            image_writer_threads=4 * num_cams,
+            metadata_buffer_size=1,
+        )
+        allowed = inspect.signature(self.LeRobotDataset.create).parameters
+
+        # GPU 硬編選擇（vcodec 已於函式開頭解析）——吸收 lerobot 版本差異：
+        #   - 0.4.x：create(vcodec=...)；若該版不認得此 codec 則退回 "auto"
+        #   - 0.5.x：create(camera_encoder=VideoEncoderConfig(vcodec=...))
+        if "camera_encoder" in allowed:
+            try:
+                from lerobot.configs.video import VideoEncoderConfig
+                create_kwargs["camera_encoder"] = VideoEncoderConfig(vcodec=vcodec)
+                print(f"[writer] lerobot 0.5.x：camera_encoder vcodec="
+                      f"{create_kwargs['camera_encoder'].vcodec}")
+            except Exception as e:  # noqa: BLE001
+                print(f"[writer] 無法建立 VideoEncoderConfig，改用預設編碼器：{e}")
+        elif "vcodec" in allowed:
+            create_kwargs["vcodec"] = vcodec
+            print(f"[writer] lerobot 0.4.x：vcodec={vcodec}")
+
+        # 依此版本 create 的實際簽名過濾，吸收其餘版本差異
+        create_kwargs = {k: v for k, v in create_kwargs.items() if k in allowed}
+        return self.LeRobotDataset.create(**create_kwargs)
+
+    @property
+    def num_episodes(self):
+        for attr in ("num_episodes",):
+            if hasattr(self.dataset, attr):
+                try:
+                    return int(getattr(self.dataset, attr))
+                except Exception:
+                    pass
+        try:
+            return int(self.dataset.meta.total_episodes)
+        except Exception:
+            return 0
+
+    def _blank_image(self):
+        return np.zeros((Config.IMAGE_HEIGHT, Config.IMAGE_WIDTH, 3), dtype=np.uint8)
+
+    def save_episode(self, episode_data, task):
+        """把一個 episode 緩衝寫入資料集。回傳寫入的 frame 數。
+
+        episode_data 的相機欄位是「已解碼的 RGB uint8 np.ndarray list」
+        （桌機 writer service 在收到 JPEG 後已 decode），語義與原 GUI 版一致。
+        """
+        states = episode_data['states']
+        actions = episode_data['actions']
+        num_frames = len(states)
+        if num_frames == 0:
+            return 0
+
+        cam_buffers = {
+            Config.LEFT_GRIPPER_CAM_KEY: episode_data['left_gripper_images'],
+            Config.RIGHT_GRIPPER_CAM_KEY: episode_data['right_gripper_images'],
+            Config.SIDE_CAM_KEY: episode_data['side_images'],
+        }
+
+        for i in range(num_frames):
+            frame = {
+                "observation.state": np.asarray(states[i], dtype=np.float32),
+                "action": np.asarray(actions[i], dtype=np.float32),
+            }
+            for key in self.camera_keys:
+                imgs = cam_buffers.get(key, [])
+                img = imgs[i] if i < len(imgs) else None
+                if img is None:
+                    img = self._blank_image()
+                frame[f"observation.images.{key}"] = np.ascontiguousarray(img, dtype=np.uint8)
+
+            if self._task_in_add:
+                self.dataset.add_frame(frame, task=task)
+            elif not self._task_in_save:
+                # lerobot 0.4.x：add_frame/save_episode 都不收 task → 放進 frame dict
+                frame["task"] = task
+                self.dataset.add_frame(frame)
+            else:
+                self.dataset.add_frame(frame)
+
+        if self._task_in_save:
+            self.dataset.save_episode(task=task)
+        else:
+            self.dataset.save_episode()
+
+        return num_frames
+
+    def finalize(self):
+        """收尾：lerobot 0.4.x 有 metadata buffer，結束時必須 finalize() 才會把緩衝寫出。
+        舊版改用 consolidate()。都沒有則 save_episode 已自動處理。"""
+        for name in ("finalize", "consolidate"):
+            fn = getattr(self.dataset, name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception as e:  # noqa: BLE001
+                    print(f"{name}() 略過：{e}")
+                return

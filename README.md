@@ -24,9 +24,9 @@ SmolVLA checkpoint
 
 | 路徑 | 內容 |
 |---|---|
-| [`openarm_control/`](openarm_control/) | 遙操作與資料蒐集:leader 讀取發布、leader→follower bridge、夾爪節點、LeRobot 資料集蒐集 GUI、udev 設定 |
+| [`openarm_control/`](openarm_control/) | 遙操作與資料蒐集:leader 讀取發布、leader→follower bridge、夾爪節點、LeRobot 資料集蒐集 GUI、udev 設定;`dual_machine/` 為雙機蒐集(筆電 GUI → 桌機 GPU 編碼寫入,見 [HOWTO](openarm_control/dual_machine/HOWTO_雙機收資料.md)) |
 | [`openarm_smolvla_deploy/`](openarm_smolvla_deploy/) | 訓練與部署:finetune 腳本、ZMQ / gRPC / in-process 三種推論方案(詳見其 [README](openarm_smolvla_deploy/README.md) 與[部署指南](openarm_smolvla_deploy/部署指南.md)) |
-| [`docs/`](docs/) | 專案文件:[VLA 專案交接文件](docs/openarm_vla_project_handoff.md)(目標、架構、關鍵設計約束)、[A100 訓練提速筆記](docs/smolvla_A100_提速.md) |
+| [`docs/`](docs/) | 專案文件:[VLA 專案交接文件](docs/openarm_vla_project_handoff.md)(目標、架構、關鍵設計約束)、[資料蒐集進度記錄](docs/PROGRESS.md)、[A100 訓練提速筆記](docs/smolvla_A100_提速.md) |
 | [`notebooks/`](notebooks/) | `smolvla_finetune_colab_fixed.ipynb` — Colab finetune 流程 |
 | [`scripts/`](scripts/) | `start.sh` — conda 環境啟動(activate lerobot + 清除 ROS/Isaac 衝突的環境變數,請用 `source` 執行) |
 
@@ -54,6 +54,8 @@ python openarm_control/follower_gripper_node.py
 # 收資料 GUI(直接寫 LeRobot v2 資料集到 ~/follower_lerobot_dataset)
 python openarm_control/follower_data_collect_lerobot_gui.py
 ```
+
+雙機蒐集(筆電收、桌機 GPU 編碼寫入)見 [`openarm_control/dual_machine/HOWTO_雙機收資料.md`](openarm_control/dual_machine/HOWTO_雙機收資料.md)。
 
 ### 2. 訓練(GPU 機)
 
