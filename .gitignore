@@ -1,0 +1,19 @@
+# 模型 checkpoint（過大，不進 repo）
+checkpoint/
+
+# 資料集
+*.7z
+*.zip
+follower_lerobot_dataset*/
+
+# 安裝檔
+Miniforge3-*.sh
+
+# Python
+__pycache__/
+*.pyc
+
+# 本機工作檔
+.claude/
+start
+task.txt
