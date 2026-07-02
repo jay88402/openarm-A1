@@ -124,7 +124,7 @@ class Config:
 # ZMQ 線路協定工具（pickle over zmq + JPEG 影像）
 # ==========================================
 
-JPEG_QUALITY = 90  # 上行影像 JPEG 品質（桌機解碼後才用 GPU 編 h264）
+JPEG_QUALITY = 85  # 上行影像 JPEG 品質（桌機解碼後才用 GPU 編 h264；85 比 90 小約 3-4 成，640x480 視覺無感）
 
 
 def jpeg_encode(img, quality=JPEG_QUALITY):

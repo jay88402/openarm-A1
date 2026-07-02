@@ -306,10 +306,16 @@ class FollowerDataCollectorNode(Node):
         self.frame_count += 1
 
     def start_recording(self):
+        """開始錄製並回傳本段的 episode buffer 引用（給邊錄邊送的串流執行緒讀）。
+
+        錄製迴圈對各 list 只做 append（CPython 下原子），串流端讀 [sent:end]
+        切片安全；後續 start_recording 會換新 dict，不影響舊引用。
+        """
         with self.lock:
             self.is_recording = True
             self.frame_count = 0
             self.episode_data = self._empty_episode()
+            return self.episode_data
 
     def stop_recording(self):
         with self.lock:
@@ -355,18 +361,19 @@ class FollowerDataCollectorNode(Node):
 # ==========================================
 
 class EpisodeSender:
-    """把整段 episode（影像已 JPEG 壓縮）分批送到桌機 follower_dataset_writer_server.py。
+    """把 episode（影像已 JPEG 壓縮）送到桌機 follower_dataset_writer_server.py。
 
     改寫自 openarm_smolvla_deploy/openarm_zmq_ros2_client.py 的 ZMQLink：
       - REQ/REP + pickle，持久 socket。
       - hello 交握由桌機建立/載入 dataset，回權威 camera_keys 與已寫入 episode 數。
-      - send_episode() 用 begin/append/commit 分批送（避免單則數十 MB 巨大 pickle 卡住/逾時），
-        commit 立即回 ack（桌機把整段丟進佇列、背景 worker 才做 GPU 編碼）。
+      - begin/append_slice/commit/abort 供「邊錄邊送」串流用：錄製中就持續 append，
+        儲存時只補送尾巴 + commit（桌機把整段丟進佇列、背景 worker 才做 GPU 編碼）。
+      - send_episode() 為整段重送 fallback（串流中途失敗時用，內含 begin→append→commit）。
     筆電端不做任何 h264 編碼、不需要 lerobot。
     """
 
-    APPEND_BATCH = 100  # 每則 append 送多少 frames（小批次 → 每次 pickle 短、GIL 佔用短）
-    INTER_BATCH_PAUSE_S = 0.02  # 批次間讓出 CPU，讓背景傳送不搶 UI 更新與 30fps 錄製
+    APPEND_BATCH = 100      # 每則 append 最多送多少 frames（pickle 短、GIL 佔用短）
+    STREAM_BATCH_MIN = 15   # 邊錄邊送：湊滿約 0.5 秒再送，避免高頻小 RPC
 
     # 相機 key → episode_data 影像欄位
     _CAM_FIELD = {
@@ -418,49 +425,63 @@ class EpisodeSender:
             raise RuntimeError("writer server: " + str(resp.get("error")))
         return resp
 
-    def send_episode(self, episode_data, task, progress_cb=None):
-        """分批把整段 episode 送到桌機佇列。回傳 (frames, written, queued)。
+    def cam_fields(self):
+        """回傳桌機認可的相機路 → episode_data 影像欄位。"""
+        return {k: self._CAM_FIELD[k] for k in self.camera_keys if k in self._CAM_FIELD}
 
-        progress_cb(sent, total) 可選：用來在 GUI status bar 顯示送出進度。
-        """
+    def begin(self, task):
+        """在桌機開一個 staging session，回傳 sid。"""
+        return self._rpc({"cmd": "begin", "task": task})["sid"]
+
+    def append_slice(self, sid, episode_data, start, end):
+        """把 episode_data 的 [start:end) 送進桌機 staging。"""
+        images = {}
+        for cam_key, field in self.cam_fields().items():
+            buf = episode_data.get(field, [])
+            images[cam_key] = [buf[i] if i < len(buf) else None for i in range(start, end)]
+        self._rpc({
+            "cmd": "append",
+            "sid": sid,
+            "states": episode_data['states'][start:end],
+            "actions": episode_data['actions'][start:end],
+            "images": images,
+        })
+
+    def commit(self, sid, task):
+        """把 staging 整段丟進桌機編碼佇列。task 覆蓋 begin 時的任務文字
+        （邊錄邊送時 begin 在錄製開始，使用者可能事後才改文字）。
+        回傳 (frames, written, queued)。"""
+        resp = self._rpc({"cmd": "commit", "sid": sid, "task": task})
+        self.written = resp.get("written", self.written)
+        self.queued = resp.get("queued", self.queued)
+        return resp.get("frames", 0), self.written, self.queued
+
+    def abort(self, sid):
+        """丟棄桌機 staging（best effort，失敗不 raise）。"""
+        try:
+            self._rpc({"cmd": "abort", "sid": sid})
+        except Exception:  # noqa: BLE001
+            pass
+
+    def send_episode(self, episode_data, task, progress_cb=None):
+        """整段重送 fallback：串流中途失敗時，把整段 episode 分批送到桌機佇列。
+        回傳 (frames, written, queued)。progress_cb(sent, total) 可選。"""
         num_frames = len(episode_data['states'])
         if num_frames == 0:
             return 0, self.written, self.queued
 
-        # 只送桌機認可的相機路
-        cam_fields = {k: self._CAM_FIELD[k] for k in self.camera_keys if k in self._CAM_FIELD}
-
-        sid = self._rpc({"cmd": "begin", "task": task})["sid"]
+        sid = self.begin(task)
         try:
             for start in range(0, num_frames, self.APPEND_BATCH):
                 end = min(start + self.APPEND_BATCH, num_frames)
-                images = {}
-                for cam_key, field in cam_fields.items():
-                    buf = episode_data.get(field, [])
-                    images[cam_key] = [buf[i] if i < len(buf) else None for i in range(start, end)]
-                self._rpc({
-                    "cmd": "append",
-                    "sid": sid,
-                    "states": episode_data['states'][start:end],
-                    "actions": episode_data['actions'][start:end],
-                    "images": images,
-                })
+                self.append_slice(sid, episode_data, start, end)
                 if progress_cb:
                     progress_cb(end, num_frames)
-                if end < num_frames:
-                    time.sleep(self.INTER_BATCH_PAUSE_S)
-            resp = self._rpc({"cmd": "commit", "sid": sid})
+            return self.commit(sid, task)
         except Exception:
-            # 送到一半失敗 → 請桌機丟棄 staging（best effort），此段視為未存、可重錄
-            try:
-                self._rpc({"cmd": "abort", "sid": sid})
-            except Exception:  # noqa: BLE001
-                pass
+            # 送到一半失敗 → 請桌機丟棄 staging，此段視為未存、可重錄
+            self.abort(sid)
             raise
-
-        self.written = resp.get("written", self.written)
-        self.queued = resp.get("queued", self.queued)
-        return resp.get("frames", num_frames), self.written, self.queued
 
     def status(self):
         """向桌機查詢 (written, queued)。連線出錯時回上次已知值。"""
@@ -478,6 +499,46 @@ class EpisodeSender:
             self.ctx.term()
         except Exception:  # noqa: BLE001
             pass
+
+
+class EpisodeStream:
+    """一段 episode 的「邊錄邊送」狀態：buffer 引用 + 已送進度 + 最終決定。
+
+    錄製開始時建立並排進串流佇列；串流執行緒錄製中就持續把新 frames append 到
+    桌機 staging，使用者按「儲存/丟棄」後才 commit/abort。episode_data 是 node
+    當段 buffer 的引用：node 只 append、不改既有元素，串流端讀切片安全。
+    """
+
+    def __init__(self, episode_data, task):
+        self.episode_data = episode_data
+        self.task = task               # begin 用；save 時更新成最終文字（commit 覆蓋）
+        self.sent = 0                  # 已 append 到桌機的 frames 數
+        self.broken = False            # begin/append 失敗 → save 時整段重送
+        self.finished = threading.Event()   # 錄製已停止（不會再有新 frame）
+        self._decision = None          # None（未定）/ 'save' / 'discard'
+        self._decision_evt = threading.Event()
+
+    def decide(self, decision):
+        self._decision = decision
+        self.finished.set()
+        self._decision_evt.set()
+
+    @property
+    def decision(self):
+        return self._decision
+
+    def decided(self):
+        return self._decision is not None
+
+    def wait_decision(self, timeout):
+        self._decision_evt.wait(timeout)
+
+    def frames_ready(self, cam_fields):
+        """目前各欄位都齊的 frames 數（錄製迴圈依序 append 各 list，取 min 保證一致）。"""
+        d = self.episode_data
+        lens = [len(d['states']), len(d['actions'])]
+        lens += [len(d[f]) for f in cam_fields.values()]
+        return min(lens)
 
 
 # ==========================================
@@ -541,14 +602,15 @@ class FollowerRecorderGUI:
         self.task_description = tk.StringVar(value=Config.DEFAULT_TASK)
         self.dataset_dir = tk.StringVar(value=f"{server}  (桌機 {Config.DATASET_DIR})")
         self.is_recording = False
-        # 背景送出：儲存時只把 episode 排進佇列，由 worker 執行緒送桌機，
-        # GUI/錄製不被傳送卡住。REQ socket 是嚴格 lock-step，
-        # 背景送出與佇列輪詢共用同一顆 → 用 _sock_lock 互斥。
-        self._sending = False
-        self._send_queue = queue.Queue()
+        # 邊錄邊送：開始錄製就對桌機 begin，串流執行緒錄製中持續 append 新 frames，
+        # 按「儲存」只補送尾巴 + commit（近即時）、按「丟棄」abort。
+        # REQ socket 是嚴格 lock-step，串流與佇列輪詢共用同一顆 → 用 _sock_lock 互斥。
+        self._active_stream = None       # 當前錄製段的 EpisodeStream
+        self._streams_inflight = 0       # 尚未收尾（commit/abort 完成）的串流數
+        self._stream_queue = queue.Queue()
         self._sock_lock = threading.Lock()
-        self._send_thread = threading.Thread(target=self._send_worker, daemon=True)
-        self._send_thread.start()
+        self._stream_thread = threading.Thread(target=self._stream_worker, daemon=True)
+        self._stream_thread.start()
 
         # 建立 GUI 元件
         self.create_widgets()
@@ -778,8 +840,17 @@ class FollowerRecorderGUI:
             self.stop_recording()
 
     def start_recording(self):
+        # 上一段還沒存/丟就直接開錄 → 視同丟棄（與原本清空 buffer 的語義一致），
+        # 並讓串流執行緒去 abort 桌機上的 staging。
+        if self._active_stream is not None and not self._active_stream.decided():
+            self._active_stream.decide('discard')
+
         self.is_recording = True
-        self.node.start_recording()
+        episode_buf = self.node.start_recording()
+        # 邊錄邊送：建立本段串流並交給背景執行緒（begin → 錄製中持續 append）
+        self._active_stream = EpisodeStream(episode_buf, self.task_description.get())
+        self._streams_inflight += 1
+        self._stream_queue.put(self._active_stream)
         self.record_btn.config(text="⏹ 停止錄製 (S)", bg='#f44336')
         self.status_label.config(text="🔴 錄製中...")
         self.save_btn.config(state=tk.DISABLED)
@@ -788,6 +859,8 @@ class FollowerRecorderGUI:
     def stop_recording(self):
         self.is_recording = False
         frame_count = self.node.stop_recording()
+        if self._active_stream is not None:
+            self._active_stream.finished.set()  # 通知串流：不會再有新 frame，可送尾巴
         self.record_btn.config(text="⏺ 開始錄製 (S)", bg='#4CAF50')
         self.status_label.config(text=f"⏸ 已停止 ({frame_count} frames)")
         if frame_count > 0:
@@ -816,16 +889,16 @@ class FollowerRecorderGUI:
             self.episode_label.config(text=text)
 
     def save_episode(self):
-        if self.node.frame_count == 0:
+        if self.node.frame_count == 0 or self._active_stream is None:
             messagebox.showwarning("警告", "沒有數據可以儲存！")
             return
-        # 只做「取走資料 + 排進佇列」，立刻返回 → 馬上可以錄下一段。
-        # 實際傳送由 _send_worker 背景執行緒處理。
-        episode_data = self.node.take_episode()
-        task = self.task_description.get()
-        self._sending = True
-        self._send_queue.put((episode_data, task))
-        self._set_send_status(f"📤 已排入背景傳送（待送 {self._send_queue.qsize()} 段）")
+        # 邊錄邊送：大部分 frames 已在錄製時同步到桌機，這裡只更新最終任務文字、
+        # 通知串流執行緒「補送尾巴 + commit」，立刻返回 → 馬上可以錄下一段。
+        stream = self._active_stream
+        stream.task = self.task_description.get()
+        stream.decide('save')
+        self.node.take_episode()  # 清空 node 指標與計數（stream 仍握有 buffer 引用）
+        self._set_send_status("📤 收尾送出中...（大部分已在錄製時同步）")
         self.save_btn.config(state=tk.DISABLED)
         self.discard_btn.config(state=tk.DISABLED)
 
@@ -834,30 +907,97 @@ class FollowerRecorderGUI:
         if not self.is_recording:
             self.status_label.config(text=text)
 
-    def _send_worker(self):
-        """背景執行緒：依序把佇列中的 episode 送往桌機，GUI/錄製不被卡住。
+    def _stream_worker(self):
+        """背景執行緒：依序處理每段錄製的邊錄邊送（begin → 持續 append → commit/abort）。
         所有 GUI 更新都經 root.after 丟回主執行緒（Tk 非執行緒安全）。"""
         while True:
-            episode_data, task = self._send_queue.get()
-
-            def _progress(sent, total):
-                self.root.after(0, lambda s=sent, t=total: self._set_send_status(
-                    f"📤 背景送往桌機中... {s}/{t} frames"))
-
+            stream = self._stream_queue.get()
             try:
-                with self._sock_lock:
-                    num_frames, written, queued = self.sender.send_episode(
-                        episode_data, task, progress_cb=_progress)
-            except Exception as e:
-                print(f"Error sending episode: {e}")
+                self._stream_one(stream)
+            except Exception as e:  # noqa: BLE001  單段出錯不能讓串流執行緒死掉
                 import traceback
                 traceback.print_exc()
                 self.root.after(0, lambda err=e: self._on_send_failed(err))
-            else:
-                self.root.after(0, lambda n=num_frames, w=written, q=queued:
-                                self._on_send_done(n, w, q))
             finally:
-                self._sending = not self._send_queue.empty()
+                self._streams_inflight -= 1
+
+    def _stream_one(self, stream):
+        """單段 episode 的完整生命週期：錄製中持續 append，決定後 commit/abort。
+
+        任一步網路失敗 → stream.broken，資料仍完整留在本地 buffer，
+        save 時走 send_episode() 整段重送 fallback；本段永遠不會因串流失敗而遺失。
+        """
+        cam_fields = self.sender.cam_fields()
+        sid = None
+        try:
+            with self._sock_lock:
+                sid = self.sender.begin(stream.task)
+        except Exception as e:  # noqa: BLE001
+            print(f"[stream] begin 失敗，改為儲存時整段重送：{e}")
+            stream.broken = True
+
+        # 邊錄邊送主迴圈：湊滿 STREAM_BATCH_MIN（或錄製已停止）就 append 一批；
+        # 追平且已決定 → 進收尾。
+        while True:
+            ready = stream.frames_ready(cam_fields)
+            avail = ready - stream.sent
+            if not stream.broken and avail > 0 and (
+                    avail >= EpisodeSender.STREAM_BATCH_MIN or stream.finished.is_set()):
+                end = min(stream.sent + EpisodeSender.APPEND_BATCH, ready)
+                try:
+                    with self._sock_lock:
+                        self.sender.append_slice(sid, stream.episode_data, stream.sent, end)
+                    stream.sent = end
+                    self.root.after(0, lambda s=end: self._set_send_status(
+                        f"📤 邊錄邊送中...已同步 {s} frames"))
+                except Exception as e:  # noqa: BLE001
+                    print(f"[stream] append 失敗，改為儲存時整段重送：{e}")
+                    stream.broken = True
+                continue
+            if stream.decided() and (stream.broken or avail == 0):
+                break
+            stream.wait_decision(0.05)
+
+        # 收尾：save → commit（broken 則整段重送）；discard → abort
+        if stream.decision != 'save':
+            if sid is not None:
+                with self._sock_lock:
+                    self.sender.abort(sid)
+            return
+
+        def _progress(sent, total):
+            self.root.after(0, lambda s=sent, t=total: self._set_send_status(
+                f"📤 背景重送中... {s}/{t} frames"))
+
+        try:
+            if stream.broken:
+                if sid is not None:
+                    with self._sock_lock:
+                        self.sender.abort(sid)
+                with self._sock_lock:
+                    num_frames, written, queued = self.sender.send_episode(
+                        stream.episode_data, stream.task, progress_cb=_progress)
+            else:
+                try:
+                    with self._sock_lock:
+                        num_frames, written, queued = self.sender.commit(sid, stream.task)
+                except Exception as e:  # noqa: BLE001
+                    # commit 失敗（逾時/斷線）→ 桌機 staging 狀態不明，
+                    # 資料還在本地 → abort 舊 sid 後整段重送一次
+                    print(f"[stream] commit 失敗，嘗試整段重送：{e}")
+                    with self._sock_lock:
+                        self.sender.abort(sid)
+                    with self._sock_lock:
+                        num_frames, written, queued = self.sender.send_episode(
+                            stream.episode_data, stream.task, progress_cb=_progress)
+        except Exception as e:  # noqa: BLE001
+            print(f"Error sending episode: {e}")
+            import traceback
+            traceback.print_exc()
+            self.root.after(0, lambda err=e: self._on_send_failed(err))
+        else:
+            self.root.after(0, lambda n=num_frames, w=written, q=queued:
+                            self._on_send_done(n, w, q))
 
     def _on_send_done(self, num_frames, written, queued):
         self._refresh_queue_label(written, queued)
@@ -874,6 +1014,8 @@ class FollowerRecorderGUI:
 
     def discard_episode(self):
         if messagebox.askyesno("確認", "確定要丟棄當前錄製的數據嗎？"):
+            if self._active_stream is not None and not self._active_stream.decided():
+                self._active_stream.decide('discard')  # 串流執行緒會去 abort 桌機 staging
             self.node.clear_episode()
             self.status_label.config(text="🗑 已丟棄")
             self.save_btn.config(state=tk.DISABLED)
@@ -948,9 +1090,11 @@ class FollowerRecorderGUI:
         if self.is_recording:
             if not messagebox.askyesno("確認", "正在錄製中，確定要退出嗎？"):
                 return
-        if self._sending or not self._send_queue.empty():
+        elif self._streams_inflight > 0:
+            # 錄製中必有 in-flight 串流，上面已確認過 → 用 elif 避免連問兩次
             if not messagebox.askyesno(
-                    "確認", "尚有 episode 在背景送往桌機，現在退出會遺失該段。\n確定要退出嗎？"):
+                    "確認", "尚有 episode 在送往桌機或等待儲存/丟棄，現在退出會遺失該段。\n"
+                    "確定要退出嗎？"):
                 return
         try:
             self.sender.close()  # 關 ZMQ 連線；資料集 finalize 由桌機 writer service 負責

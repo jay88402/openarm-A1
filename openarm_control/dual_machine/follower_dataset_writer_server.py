@@ -14,7 +14,9 @@ follower_dataset_writer_server.py - 桌機端 LeRobot 資料集寫入服務（�
   hello  {camera_keys}          → 建立/載入 dataset，回權威 camera_keys + written/queued
   begin  {task}                 → 開一個 staging，回 sid
   append {sid, states, actions, images{cam:[jpg,...]}}  → 累積一批 frames
-  commit {sid}                  → 整段丟進佇列（立即回），回 written/queued
+  commit {sid, task?}           → 整段丟進佇列（立即回），回 written/queued；
+                                   可帶 task 覆蓋 begin 時的任務文字（邊錄邊送時
+                                   begin 發生在錄製開始，使用者可能事後才改文字）
   abort  {sid}                  → 丟棄 staging
   status {}                     → 回 written/queued
   ping   {}                     → 存活檢查
@@ -153,6 +155,8 @@ class WriterService:
             ep = self.staging.pop(sid, None)
             if ep is None:
                 return {"ok": False, "error": f"未知 sid={sid}"}
+            if req.get("task"):
+                ep['task'] = req["task"]
             n = len(ep['states'])
             with self._counter_lock:
                 self.pending += 1
