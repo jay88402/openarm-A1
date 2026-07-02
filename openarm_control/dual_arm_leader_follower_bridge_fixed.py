@@ -25,8 +25,8 @@ import sys
 # 配置參數
 # ==========================================
 
-LEFT_CAN_INTERFACE = 'can1'
-RIGHT_CAN_INTERFACE = 'can0'
+LEFT_CAN_INTERFACE = 'can0'
+RIGHT_CAN_INTERFACE = 'can1'
 CAN_BITRATE = 1000000
 
 # 回授 ID = 指令 ID + 此 offset（實測：馬達 1→0x11, 7→0x17）

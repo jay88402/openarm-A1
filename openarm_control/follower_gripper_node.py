@@ -30,15 +30,15 @@ GRIPPER_PROTOCOL = 2.0
 LEFT_GRIPPER_ID = 1
 RIGHT_GRIPPER_ID = 2
 
-GRIPPER_CONTROL_RATE = 50   # Hz
+GRIPPER_CONTROL_RATE = 200   # Hz
 
 # Follower 夾爪角度範圍（度）：(全開, 全合)
 LEFT_GRIPPER_RANGE_DEG  = (32.0, -1.2)   # (全合, 全開)
-RIGHT_GRIPPER_RANGE_DEG = (-5.0, 60.0)   # (全合, 全開)
+RIGHT_GRIPPER_RANGE_DEG = (0.0, -60.0)   # (全合, 全開)
 
 # Leader 夾爪角度範圍（弧度）：leader=0 對應 index0（全合），leader=max 對應 index1（全開）
 LEFT_LEADER_GRIPPER_RANGE_RAD  = (0.0, 1.0)
-RIGHT_LEADER_GRIPPER_RANGE_RAD = (0.0, -1.0)
+RIGHT_LEADER_GRIPPER_RANGE_RAD = (0.0, -0.5)
 
 GRIPPER_CURRENT_LIMIT = 1193  # XL430-W250-T 硬體最大值，等效於取消上限
 
