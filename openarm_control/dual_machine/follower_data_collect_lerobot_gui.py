@@ -49,6 +49,7 @@ from sensor_msgs.msg import JointState
 import numpy as np
 import cv2
 import time
+import queue
 import sys
 import threading
 
@@ -364,7 +365,8 @@ class EpisodeSender:
     筆電端不做任何 h264 編碼、不需要 lerobot。
     """
 
-    APPEND_BATCH = 60  # 每則 append 送多少 frames
+    APPEND_BATCH = 100  # 每則 append 送多少 frames（小批次 → 每次 pickle 短、GIL 佔用短）
+    INTER_BATCH_PAUSE_S = 0.02  # 批次間讓出 CPU，讓背景傳送不搶 UI 更新與 30fps 錄製
 
     # 相機 key → episode_data 影像欄位
     _CAM_FIELD = {
@@ -445,6 +447,8 @@ class EpisodeSender:
                 })
                 if progress_cb:
                     progress_cb(end, num_frames)
+                if end < num_frames:
+                    time.sleep(self.INTER_BATCH_PAUSE_S)
             resp = self._rpc({"cmd": "commit", "sid": sid})
         except Exception:
             # 送到一半失敗 → 請桌機丟棄 staging（best effort），此段視為未存、可重錄
@@ -537,7 +541,14 @@ class FollowerRecorderGUI:
         self.task_description = tk.StringVar(value=Config.DEFAULT_TASK)
         self.dataset_dir = tk.StringVar(value=f"{server}  (桌機 {Config.DATASET_DIR})")
         self.is_recording = False
-        self._sending = False          # 送出 episode 中（避免背景輪詢與送出交錯用同一個 REQ socket）
+        # 背景送出：儲存時只把 episode 排進佇列，由 worker 執行緒送桌機，
+        # GUI/錄製不被傳送卡住。REQ socket 是嚴格 lock-step，
+        # 背景送出與佇列輪詢共用同一顆 → 用 _sock_lock 互斥。
+        self._sending = False
+        self._send_queue = queue.Queue()
+        self._sock_lock = threading.Lock()
+        self._send_thread = threading.Thread(target=self._send_worker, daemon=True)
+        self._send_thread.start()
 
         # 建立 GUI 元件
         self.create_widgets()
@@ -784,9 +795,12 @@ class FollowerRecorderGUI:
             self.discard_btn.config(state=tk.NORMAL)
 
     def _poll_queue(self):
-        """每 3 秒向桌機查佇列深度並更新標籤（送出 episode 中則跳過，避免 REQ socket 交錯）。"""
-        if not self._sending:
-            written, queued = self.sender.status()  # status() 自帶錯誤吞噬，回上次已知值
+        """每 3 秒向桌機查佇列深度並更新標籤（背景送出中則跳過，避免 REQ socket 交錯）。"""
+        if self._sock_lock.acquire(blocking=False):
+            try:
+                written, queued = self.sender.status()  # status() 自帶錯誤吞噬，回上次已知值
+            finally:
+                self._sock_lock.release()
             self._refresh_queue_label(written, queued)
         self.root.after(3000, self._poll_queue)
 
@@ -805,52 +819,58 @@ class FollowerRecorderGUI:
         if self.node.frame_count == 0:
             messagebox.showwarning("警告", "沒有數據可以儲存！")
             return
-        try:
-            self.status_label.config(text="📤 送往桌機中...")
-            self.root.update()
+        # 只做「取走資料 + 排進佇列」，立刻返回 → 馬上可以錄下一段。
+        # 實際傳送由 _send_worker 背景執行緒處理。
+        episode_data = self.node.take_episode()
+        task = self.task_description.get()
+        self._sending = True
+        self._send_queue.put((episode_data, task))
+        self._set_send_status(f"📤 已排入背景傳送（待送 {self._send_queue.qsize()} 段）")
+        self.save_btn.config(state=tk.DISABLED)
+        self.discard_btn.config(state=tk.DISABLED)
 
-            episode_data = self.node.take_episode()
-            task = self.task_description.get()
+    def _set_send_status(self, text):
+        """更新送出狀態。錄製中不覆蓋「🔴 錄製中」的狀態文字。"""
+        if not self.is_recording:
+            self.status_label.config(text=text)
+
+    def _send_worker(self):
+        """背景執行緒：依序把佇列中的 episode 送往桌機，GUI/錄製不被卡住。
+        所有 GUI 更新都經 root.after 丟回主執行緒（Tk 非執行緒安全）。"""
+        while True:
+            episode_data, task = self._send_queue.get()
 
             def _progress(sent, total):
-                self.status_label.config(text=f"📤 送往桌機中... {sent}/{total} frames")
-                self.root.update()
+                self.root.after(0, lambda s=sent, t=total: self._set_send_status(
+                    f"📤 背景送往桌機中... {s}/{t} frames"))
 
-            self._sending = True
             try:
-                num_frames, written, queued = self.sender.send_episode(
-                    episode_data, task, progress_cb=_progress)
-            finally:
-                self._sending = False
-
-            self._refresh_queue_label(written, queued)
-            self.save_btn.config(state=tk.DISABLED)
-            self.discard_btn.config(state=tk.DISABLED)
-
-            if queued >= Config.QUEUE_WARN_THRESHOLD:
-                # 桌機編碼跟不上收集速度 → 提醒操作者稍等讓桌機消化，避免佇列/記憶體無限積壓
-                self.status_label.config(text=f"⚠️ 桌機佇列積壓 {queued} 段，建議稍等再錄")
-                messagebox.showwarning(
-                    "桌機編碼佇列積壓",
-                    f"Episode 已送到桌機（{num_frames} frames）。\n\n"
-                    f"⚠️ 桌機編碼佇列已積壓 {queued} 段（門檻 {Config.QUEUE_WARN_THRESHOLD}）。\n"
-                    f"桌機 GPU 編碼跟不上收集速度，建議稍等讓佇列消化再繼續錄製，\n"
-                    f"以免桌機記憶體與佇列持續累積。\n\n"
-                    f"桌機已寫入：{written}｜佇列中：{queued}｜桌機：{self.server}")
+                with self._sock_lock:
+                    num_frames, written, queued = self.sender.send_episode(
+                        episode_data, task, progress_cb=_progress)
+            except Exception as e:
+                print(f"Error sending episode: {e}")
+                import traceback
+                traceback.print_exc()
+                self.root.after(0, lambda err=e: self._on_send_failed(err))
             else:
-                self.status_label.config(text=f"✅ 已排入桌機佇列（{num_frames} frames）")
-                messagebox.showinfo("成功", f"Episode 已送到桌機、排入編碼佇列！\n"
-                                            f"frames：{num_frames}\n"
-                                            f"桌機已寫入：{written}｜佇列中：{queued}\n"
-                                            f"桌機：{self.server}")
-        except Exception as e:
-            print(f"Error sending episode: {e}")
-            import traceback
-            traceback.print_exc()
-            messagebox.showerror("錯誤", f"送往桌機失敗：{e}\n此段未存、可重錄。")
-            # 送出失敗：資料已被 take_episode 取走，錄製狀態回到可重錄
-            self.save_btn.config(state=tk.DISABLED)
-            self.discard_btn.config(state=tk.DISABLED)
+                self.root.after(0, lambda n=num_frames, w=written, q=queued:
+                                self._on_send_done(n, w, q))
+            finally:
+                self._sending = not self._send_queue.empty()
+
+    def _on_send_done(self, num_frames, written, queued):
+        self._refresh_queue_label(written, queued)
+        if queued >= Config.QUEUE_WARN_THRESHOLD:
+            # 桌機編碼跟不上收集速度 → 狀態列提醒（不跳 modal，避免打斷錄製）
+            self._set_send_status(f"⚠️ 桌機佇列積壓 {queued} 段，建議稍等再錄")
+        else:
+            self._set_send_status(f"✅ 已排入桌機佇列（{num_frames} frames）")
+
+    def _on_send_failed(self, err):
+        # 資料已被 take_episode 取走且送出失敗 → 此段遺失，需重錄
+        self._set_send_status("❌ 送往桌機失敗（此段遺失，需重錄）")
+        messagebox.showerror("錯誤", f"送往桌機失敗：{err}\n此段未存，需重錄該段。")
 
     def discard_episode(self):
         if messagebox.askyesno("確認", "確定要丟棄當前錄製的數據嗎？"):
@@ -927,6 +947,10 @@ class FollowerRecorderGUI:
     def quit_app(self):
         if self.is_recording:
             if not messagebox.askyesno("確認", "正在錄製中，確定要退出嗎？"):
+                return
+        if self._sending or not self._send_queue.empty():
+            if not messagebox.askyesno(
+                    "確認", "尚有 episode 在背景送往桌機，現在退出會遺失該段。\n確定要退出嗎？"):
                 return
         try:
             self.sender.close()  # 關 ZMQ 連線；資料集 finalize 由桌機 writer service 負責

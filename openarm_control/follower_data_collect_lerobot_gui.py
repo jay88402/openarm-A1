@@ -51,6 +51,7 @@ import time
 import os
 import sys
 import inspect
+import subprocess
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -217,7 +218,24 @@ class USBCameraManager:
                 continue
             self._start_one(key, device)
 
+    @staticmethod
+    def _apply_v4l2_ctrls(key, device):
+        """關閉動態幀率（暗處自動降 fps 造成頻閃/卡頓）並鎖定 60Hz 防頻閃。
+        v4l2 設定在相機重插/重開機後會還原，故每次開啟時重新套用。
+        （曾試過手動曝光 1/60s 抗 PWM 頻閃，但會過曝，已還原為自動曝光。）"""
+        dev_path = f'/dev/video{device}' if isinstance(device, int) else device
+        try:
+            subprocess.run(
+                ['v4l2-ctl', '-d', dev_path,
+                 '--set-ctrl', 'exposure_dynamic_framerate=0',
+                 '--set-ctrl', 'power_line_frequency=2',
+                 '--set-ctrl', 'auto_exposure=3'],
+                capture_output=True, timeout=5)
+        except Exception as e:
+            print(f"[USBCamera] {key}: v4l2 設定失敗（不影響開啟）: {e}")
+
     def _start_one(self, key, device):
+        self._apply_v4l2_ctrls(key, device)
         cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
         if not cap.isOpened():
             print(f"[USBCamera] {key} (device {device}) 開啟失敗，略過")

@@ -30,9 +30,9 @@ GRIPPER_PROTOCOL = 2.0
 LEFT_GRIPPER_ID = 1
 RIGHT_GRIPPER_ID = 2
 
-GRIPPER_CONTROL_RATE = 200   # Hz
+GRIPPER_CONTROL_RATE = 50   # Hz（115200 baud 下每週期 8 次串列收發約需 20+ms，200Hz 跑不動）
 
-# Follower 夾爪角度範圍（度）：(全開, 全合)
+# Follower 夾爪角度範圍（度）：(全合, 全開)
 LEFT_GRIPPER_RANGE_DEG  = (32.0, -1.2)   # (全合, 全開)
 RIGHT_GRIPPER_RANGE_DEG = (0.0, -60.0)   # (全合, 全開)
 
@@ -48,8 +48,12 @@ GRIPPER_OVERCURRENT_THRESHOLD = 800 # 觸發凍結
 
 
 # 夾爪「夾緊方向」的符號（+1：角度增大為夾緊；-1：角度減小為夾緊）
-# 物理事實：left 較大角度 = 夾緊（+1）；right 較小角度 = 夾緊（-1）
-GRIPPER_CLOSE_SIGN = {'left': +1, 'right': -1}
+# 由範圍設定自動推導（index0=全合、index1=全開）：全合角度較大 → 夾緊方向 +1。
+# 改夾爪方向時只需改上面的 RANGE，這裡會自動跟上。
+GRIPPER_CLOSE_SIGN = {
+    'left':  +1 if LEFT_GRIPPER_RANGE_DEG[0]  > LEFT_GRIPPER_RANGE_DEG[1]  else -1,
+    'right': +1 if RIGHT_GRIPPER_RANGE_DEG[0] > RIGHT_GRIPPER_RANGE_DEG[1] else -1,
+}
 
 # /gripper_command 格式：position[0] = 左夾爪（rad），position[1] = 右夾爪（rad）
 
@@ -357,6 +361,11 @@ class FollowerGripperNode(Node):
                 if stale:
                     for side, g in self.grippers.items():
                         self.gripper_targets_deg[side] = g.present_deg
+                targets = dict(self.gripper_targets_deg)
+
+            # 先寫目標再讀回饋：goal 更新不被同週期的讀取拖延
+            for side, g in self.grippers.items():
+                g.write_goal(targets.get(side, g.present_deg))
 
             for side, g in self.grippers.items():
                 g.read_position()
@@ -387,12 +396,6 @@ class FollowerGripperNode(Node):
                     if cnt % 50 == 0:
                         self.get_logger().warn(
                             f'[夾爪] {side} 凍結中 {frozen:.1f}°，等待 leader 鬆開')
-
-            with self._lock:
-                targets = dict(self.gripper_targets_deg)
-
-            for side, g in self.grippers.items():
-                g.write_goal(targets.get(side, g.present_deg))
 
             msg = JointState()
             msg.header.stamp = self.get_clock().now().to_msg()
