@@ -375,6 +375,12 @@ class EpisodeSender:
     APPEND_BATCH = 100      # 每則 append 最多送多少 frames（pickle 短、GIL 佔用短）
     STREAM_BATCH_MIN = 15   # 邊錄邊送：湊滿約 0.5 秒再送，避免高頻小 RPC
 
+    # 逾時分級：append 資料量大給足 30s（走 socket 預設）；控制訊息（begin/commit/
+    # status）幾十 byte，桌機正常時毫秒級回，5s 沒回就是掛了，不用陪 30 秒；
+    # ping 只做存活探測，再短。
+    CONTROL_TIMEOUT_MS = 5000
+    PING_TIMEOUT_MS = 2000
+
     # 相機 key → episode_data 影像欄位
     _CAM_FIELD = {
         Config.LEFT_GRIPPER_CAM_KEY: 'left_gripper_images',
@@ -413,9 +419,14 @@ class EpisodeSender:
         self.sock.setsockopt(self._zmq.LINGER, 0)
         self.sock.connect(f"tcp://{self._server}")
 
-    def _rpc(self, obj):
+    def _rpc(self, obj, timeout_ms=None):
+        """一問一答 RPC。timeout_ms 覆蓋預設收包逾時（None = socket 預設 30s）。"""
+        tmo = self._timeout_ms if timeout_ms is None else timeout_ms
         try:
             send_obj(self.sock, obj)
+            if not self.sock.poll(tmo, self._zmq.POLLIN):
+                raise TimeoutError(
+                    f"桌機 {tmo/1000:.0f}s 未回應（cmd={obj.get('cmd')}）")
             resp = recv_obj(self.sock)
         except Exception:
             # 逾時/連線問題會讓 REQ socket 卡死 → 重建 socket 讓後續請求能復原
@@ -425,13 +436,22 @@ class EpisodeSender:
             raise RuntimeError("writer server: " + str(resp.get("error")))
         return resp
 
+    def ping(self):
+        """存活探測：桌機短時間內有回應就 True，任何錯誤都回 False。"""
+        try:
+            self._rpc({"cmd": "ping"}, timeout_ms=self.PING_TIMEOUT_MS)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def cam_fields(self):
         """回傳桌機認可的相機路 → episode_data 影像欄位。"""
         return {k: self._CAM_FIELD[k] for k in self.camera_keys if k in self._CAM_FIELD}
 
     def begin(self, task):
         """在桌機開一個 staging session，回傳 sid。"""
-        return self._rpc({"cmd": "begin", "task": task})["sid"]
+        return self._rpc({"cmd": "begin", "task": task},
+                         timeout_ms=self.CONTROL_TIMEOUT_MS)["sid"]
 
     def append_slice(self, sid, episode_data, start, end):
         """把 episode_data 的 [start:end) 送進桌機 staging。"""
@@ -451,7 +471,8 @@ class EpisodeSender:
         """把 staging 整段丟進桌機編碼佇列。task 覆蓋 begin 時的任務文字
         （邊錄邊送時 begin 在錄製開始，使用者可能事後才改文字）。
         回傳 (frames, written, queued)。"""
-        resp = self._rpc({"cmd": "commit", "sid": sid, "task": task})
+        resp = self._rpc({"cmd": "commit", "sid": sid, "task": task},
+                         timeout_ms=self.CONTROL_TIMEOUT_MS)
         self.written = resp.get("written", self.written)
         self.queued = resp.get("queued", self.queued)
         return resp.get("frames", 0), self.written, self.queued
@@ -459,7 +480,8 @@ class EpisodeSender:
     def abort(self, sid):
         """丟棄桌機 staging（best effort，失敗不 raise）。"""
         try:
-            self._rpc({"cmd": "abort", "sid": sid})
+            self._rpc({"cmd": "abort", "sid": sid},
+                      timeout_ms=self.CONTROL_TIMEOUT_MS)
         except Exception:  # noqa: BLE001
             pass
 
@@ -486,7 +508,7 @@ class EpisodeSender:
     def status(self):
         """向桌機查詢 (written, queued)。連線出錯時回上次已知值。"""
         try:
-            resp = self._rpc({"cmd": "status"})
+            resp = self._rpc({"cmd": "status"}, timeout_ms=self.CONTROL_TIMEOUT_MS)
             self.written = resp.get("written", self.written)
             self.queued = resp.get("queued", self.queued)
         except Exception:  # noqa: BLE001
@@ -550,8 +572,9 @@ class NoCameraError(RuntimeError):
 
 
 class FollowerRecorderGUI:
-    def __init__(self, server):
+    def __init__(self, server, local_dir=None):
         self.server = server
+        self.local_dir = local_dir
 
         # ROS2 初始化
         rclpy.init()
@@ -580,14 +603,20 @@ class FollowerRecorderGUI:
             )
         print(f"啟用相機：{self.camera_keys}")
 
-        # 連桌機 writer service（由桌機建立/載入 dataset、做 GPU 編碼與寫入）
-        self.sender = EpisodeSender(server, self.camera_keys)
-        self.camera_keys = self.sender.camera_keys  # 以桌機資料集實際為準
+        if local_dir:
+            # 單機模式：raw episodes 直接落地本機磁碟（零編碼、零網路），
+            # 之後用 convert_raw_to_lerobot.py 批次轉檔
+            from local_episode_sink import LocalEpisodeSink
+            self.sender = LocalEpisodeSink(local_dir, self.camera_keys)
+        else:
+            # 連桌機 writer service（由桌機建立/載入 dataset、做 GPU 編碼與寫入）
+            self.sender = EpisodeSender(server, self.camera_keys)
+        self.camera_keys = self.sender.camera_keys  # 以落地端實際為準
         self.queued_count = self.sender.queued
 
         # 建立主視窗
         self.root = tk.Tk()
-        self.root.title(f"Follower Data Recorder - Dual Arm (→ {server})")
+        self.root.title(f"Follower Data Recorder - Dual Arm (→ {local_dir or server})")
         self.root.geometry("1800x1000")
         self.root.minsize(1400, 800)
         self.root.configure(bg='#2b2b2b')
@@ -600,7 +629,9 @@ class FollowerRecorderGUI:
         # 狀態變數
         self.episode_count = self.sender.written
         self.task_description = tk.StringVar(value=Config.DEFAULT_TASK)
-        self.dataset_dir = tk.StringVar(value=f"{server}  (桌機 {Config.DATASET_DIR})")
+        self.dataset_dir = tk.StringVar(
+            value=(f"本機 {local_dir}（raw，之後批次轉檔）" if local_dir
+                   else f"{server}  (桌機 {Config.DATASET_DIR})"))
         self.is_recording = False
         # 邊錄邊送：開始錄製就對桌機 begin，串流執行緒錄製中持續 append 新 frames，
         # 按「儲存」只補送尾巴 + commit（近即時）、按「丟棄」abort。
@@ -868,13 +899,16 @@ class FollowerRecorderGUI:
             self.discard_btn.config(state=tk.NORMAL)
 
     def _poll_queue(self):
-        """每 3 秒向桌機查佇列深度並更新標籤（背景送出中則跳過，避免 REQ socket 交錯）。"""
-        if self._sock_lock.acquire(blocking=False):
-            try:
-                written, queued = self.sender.status()  # status() 自帶錯誤吞噬，回上次已知值
-            finally:
-                self._sock_lock.release()
-            self._refresh_queue_label(written, queued)
+        """每 3 秒向桌機查佇列深度並更新標籤（串流中則跳過，避免 REQ socket 交錯）。
+        RPC 丟到背景執行緒：桌機沒回應時逾時發生在背景，不會凍住 GUI 主執行緒。"""
+        def _bg():
+            if self._sock_lock.acquire(blocking=False):
+                try:
+                    written, queued = self.sender.status()  # 自帶錯誤吞噬，回上次已知值
+                finally:
+                    self._sock_lock.release()
+                self.root.after(0, lambda: self._refresh_queue_label(written, queued))
+        threading.Thread(target=_bg, daemon=True).start()
         self.root.after(3000, self._poll_queue)
 
     def _refresh_queue_label(self, written, queued):
@@ -931,9 +965,13 @@ class FollowerRecorderGUI:
         sid = None
         try:
             with self._sock_lock:
+                # 先 ping 探測（2s）：桌機不在就立刻進「本地緩衝」模式，
+                # 不讓每段錄製都白等 begin 逾時
+                if not self.sender.ping():
+                    raise TimeoutError("ping 無回應")
                 sid = self.sender.begin(stream.task)
         except Exception as e:  # noqa: BLE001
-            print(f"[stream] begin 失敗，改為儲存時整段重送：{e}")
+            print(f"[stream] begin 失敗，本段先留在本地、儲存時再送：{e}")
             stream.broken = True
 
         # 邊錄邊送主迴圈：湊滿 STREAM_BATCH_MIN（或錄製已停止）就 append 一批；
@@ -969,35 +1007,42 @@ class FollowerRecorderGUI:
             self.root.after(0, lambda s=sent, t=total: self._set_send_status(
                 f"📤 背景重送中... {s}/{t} frames"))
 
-        try:
-            if stream.broken:
-                if sid is not None:
-                    with self._sock_lock:
-                        self.sender.abort(sid)
-                with self._sock_lock:
-                    num_frames, written, queued = self.sender.send_episode(
-                        stream.episode_data, stream.task, progress_cb=_progress)
-            else:
-                try:
-                    with self._sock_lock:
-                        num_frames, written, queued = self.sender.commit(sid, stream.task)
-                except Exception as e:  # noqa: BLE001
-                    # commit 失敗（逾時/斷線）→ 桌機 staging 狀態不明，
-                    # 資料還在本地 → abort 舊 sid 後整段重送一次
-                    print(f"[stream] commit 失敗，嘗試整段重送：{e}")
-                    with self._sock_lock:
-                        self.sender.abort(sid)
+        # 資料完整留在本地 buffer → 送失敗不算遺失：等桌機恢復（ping 通）後自動重送，
+        # 直到成功為止。後面段落的儲存會排在佇列裡，等這段送完依序處理。
+        attempt = 0
+        while True:
+            try:
+                if stream.broken:
+                    if sid is not None:
+                        with self._sock_lock:
+                            self.sender.abort(sid)
+                        sid = None
                     with self._sock_lock:
                         num_frames, written, queued = self.sender.send_episode(
                             stream.episode_data, stream.task, progress_cb=_progress)
-        except Exception as e:  # noqa: BLE001
-            print(f"Error sending episode: {e}")
-            import traceback
-            traceback.print_exc()
-            self.root.after(0, lambda err=e: self._on_send_failed(err))
-        else:
-            self.root.after(0, lambda n=num_frames, w=written, q=queued:
-                            self._on_send_done(n, w, q))
+                else:
+                    try:
+                        with self._sock_lock:
+                            num_frames, written, queued = self.sender.commit(sid, stream.task)
+                    except Exception:
+                        # commit 失敗 → 桌機 staging 狀態不明，之後一律走整段重送
+                        stream.broken = True
+                        raise
+                break
+            except Exception as e:  # noqa: BLE001
+                attempt += 1
+                print(f"[stream] 送出失敗（第 {attempt} 次）：{e}，資料保留中，等桌機恢復…")
+                self.root.after(0, lambda a=attempt: self._set_send_status(
+                    f"⚠️ 送桌機失敗（第 {a} 次），資料已保留，等桌機恢復後自動重送…"))
+                while True:
+                    time.sleep(3)
+                    with self._sock_lock:
+                        alive = self.sender.ping()
+                    if alive:
+                        break
+
+        self.root.after(0, lambda n=num_frames, w=written, q=queued:
+                        self._on_send_done(n, w, q))
 
     def _on_send_done(self, num_frames, written, queued):
         self._refresh_queue_label(written, queued)
@@ -1118,9 +1163,15 @@ class FollowerRecorderGUI:
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Follower 雙臂數據收集 GUI（筆電端；影像 JPEG 送桌機 GPU 編碼寫入）")
+        description="Follower 雙臂數據收集 GUI（雙機：JPEG 送桌機 GPU 編碼；"
+                    "單機 --local：raw 落地本機、事後批次轉檔）")
     ap.add_argument("--server", default=Config.REMOTE_WRITER,
                     help=f"桌機 writer service host:port（預設 {Config.REMOTE_WRITER}）")
+    ap.add_argument("--local", nargs="?", const=Config.RAW_EPISODES_DIR, default=None,
+                    metavar="DIR",
+                    help="單機模式：不連桌機，raw episodes 直接落地本機"
+                         f"（預設目錄 {Config.RAW_EPISODES_DIR}），"
+                         "之後用 convert_raw_to_lerobot.py 批次轉檔")
     args = ap.parse_args()
 
     print("=" * 70)
@@ -1134,20 +1185,27 @@ def main():
     print(f"  arm J1-J7:   {Config.LEFT_STATE_TOPIC} / {Config.RIGHT_STATE_TOPIC}")
     print(f"  gripper J8:  {Config.GRIPPER_STATE_TOPIC}  (left_gripper / right_gripper)")
     print()
-    print("影像 JPEG 壓縮後送桌機 writer service（桌機 GPU 編碼 + 寫入 LeRobotDataset）：")
-    print(f"  server  = {args.server}")
-    print(f"  repo_id = {Config.REPO_ID}")
+    if args.local:
+        print(f"單機模式：raw episodes 落地 {args.local}（零編碼、零網路）")
+        print("轉檔：python convert_raw_to_lerobot.py")
+    else:
+        print("影像 JPEG 壓縮後送桌機 writer service（桌機 GPU 編碼 + 寫入 LeRobotDataset）：")
+        print(f"  server  = {args.server}")
+        print(f"  repo_id = {Config.REPO_ID}")
     print("=" * 70)
     print()
 
     try:
-        app = FollowerRecorderGUI(server=args.server)
+        app = FollowerRecorderGUI(server=args.server, local_dir=args.local)
     except NoCameraError as e:
         print(f"✗ {e}")
         sys.exit(2)
     except Exception as e:
-        print(f"無法連上桌機 writer service（{args.server}）：{e}")
-        print("請先在桌機啟動：python follower_dataset_writer_server.py --bind 0.0.0.0:5556")
+        if args.local:
+            print(f"啟動失敗：{e}")
+        else:
+            print(f"無法連上桌機 writer service（{args.server}）：{e}")
+            print("請先在桌機啟動：python follower_dataset_writer_server.py --bind 0.0.0.0:5556")
         sys.exit(1)
     app.run()
 

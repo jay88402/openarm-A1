@@ -3,6 +3,20 @@
 筆電（收資料）→ 桌機（GPU 編碼寫 LeRobotDataset）。兩台走 ZMQ（REQ/REP），
 筆電**不需要 lerobot**，桌機**不需要 ROS2**。
 
+> **💡 更簡單的替代：單機 raw 落地模式（`--local`）**
+> 收資料時完全不碰網路、不做編碼——JPEG 直接串寫本機磁碟（~3-4 MB/s，SSD 零壓力），
+> 儲存/丟棄毫秒完成，之後再批次轉檔：
+> ```bash
+> # 收資料（筆電，不用起桌機 server）
+> python follower_data_collect_lerobot_gui.py --local
+> # 轉檔（桌機或任何有 lerobot 的機器；雙機就先 rsync raw 目錄過去）
+> rsync -av 筆電:~/follower_raw_episodes/ ~/follower_raw_episodes/   # 跨機才需要
+> conda activate lerobot310
+> python convert_raw_to_lerobot.py
+> ```
+> raw 目錄（`~/follower_raw_episodes/ep_*`）轉完會搬進 `converted/`，可安全重跑續轉。
+> 網路不穩或不想顧桌機 server 時建議直接用這個模式；以下雙機即時流程仍照常可用。
+
 ```
 ┌─────────────── 筆電 ───────────────┐        ┌───────────── 桌機 (RTX 5070 Ti) ─────────────┐
 │ ROS2 + USB×3 相機 + GUI            │  ZMQ   │ writer service                              │
@@ -112,6 +126,7 @@ python follower_data_collect_lerobot_gui.py --server <桌機IP>:5556
 | 症狀 | 原因 / 解法 |
 |------|------------|
 | GUI 一開就 `無法連上桌機` | 步驟 1 沒起 / IP 或埠錯 / 防火牆擋 5556。桌機先用 `--bind 127.0.0.1` 本機自測。 |
+| log 出現 `begin/append 失敗` 或 `桌機 Ns 未回應` | 桌機 writer 掛了或網路斷了（不是資料太大）。**資料不會丟**：該段留在筆電記憶體，桌機恢復後自動重送（狀態列顯示「等桌機恢復後自動重送」）。先檢查桌機 writer 視窗還在不在、`ping 桌機IP` 通不通；常斷建議改接網路線，並用 `iperf3 -c 桌機IP` 確認頻寬 ≥ 50 Mbps。 |
 | 「桌機佇列」一直漲不消 | 桌機編碼跟不上；放慢錄製節奏，等橙色警示解除。 |
 | 想確認有沒有用到 GPU 硬編 | 桌機 log 應出現 `vcodec=hevc_nvenc`（新建）或 `續錄沿用編碼器 vcodec=hevc_nvenc`（重開續錄）。 |
 | 讀資料集/播影片報 `libav*.so missing` | 已知：`lerobot310` 的 torchcodec **解碼**路徑壞，只影響讀取/訓練，不影響本流程的寫入。影片檔本身正常（可用 PyAV/一般播放器開）。 |

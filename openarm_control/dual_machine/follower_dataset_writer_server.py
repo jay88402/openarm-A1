@@ -1,3 +1,15 @@
+
+
+
+
+
+
+
+
+
+
+
+
 #!/usr/bin/env python3
 """
 follower_dataset_writer_server.py - 桌機端 LeRobot 資料集寫入服務（雙機收集）。
@@ -59,6 +71,11 @@ _CAM_FIELD = {
     Config.SIDE_CAM_KEY: 'side_images',
 }
 
+# 超過這麼久沒有任何 append/commit 的 staging 視為孤兒（筆電斷線後 abort 不到的遺留），
+# 在下一次 begin 時清掉，避免整段 JPEG 永久佔記憶體。邊錄邊送的正常 staging
+# 每 ~0.5s 就有 append，不會誤殺。
+STAGING_STALE_S = 600
+
 
 class WriterService:
     def __init__(self, bind, root, repo_id):
@@ -68,7 +85,7 @@ class WriterService:
 
         self.writer = None                 # 首次 hello 才依 camera_keys 建立
         self._writer_lock = threading.Lock()
-        self.staging = {}                  # sid -> episode dict（影像存 JPEG bytes）
+        self.staging = {}                  # sid -> {"ep": episode dict, "ts": 最後活動時間}
 
         self.q = queue.Queue()             # 待寫入佇列（decoded 前的 episode dict）
         self._counter_lock = threading.Lock()
@@ -133,15 +150,19 @@ class WriterService:
         if cmd == "begin":
             if self.writer is None:
                 return {"ok": False, "error": "尚未 hello（dataset 未建立）"}
+            self._sweep_stale_staging()
             sid = uuid.uuid4().hex
-            self.staging[sid] = _empty_episode(req.get("task", Config.DEFAULT_TASK))
+            self.staging[sid] = {"ep": _empty_episode(req.get("task", Config.DEFAULT_TASK)),
+                                 "ts": time.time()}
             return {"ok": True, "sid": sid}
 
         if cmd == "append":
             sid = req.get("sid")
-            ep = self.staging.get(sid)
-            if ep is None:
+            entry = self.staging.get(sid)
+            if entry is None:
                 return {"ok": False, "error": f"未知 sid={sid}（可能已逾時/abort）"}
+            entry["ts"] = time.time()
+            ep = entry["ep"]
             ep['states'].extend(req.get("states", []))
             ep['actions'].extend(req.get("actions", []))
             for cam_key, jpgs in req.get("images", {}).items():
@@ -152,9 +173,10 @@ class WriterService:
 
         if cmd == "commit":
             sid = req.get("sid")
-            ep = self.staging.pop(sid, None)
-            if ep is None:
+            entry = self.staging.pop(sid, None)
+            if entry is None:
                 return {"ok": False, "error": f"未知 sid={sid}"}
+            ep = entry["ep"]
             if req.get("task"):
                 ep['task'] = req["task"]
             n = len(ep['states'])
@@ -170,6 +192,15 @@ class WriterService:
             return {"ok": True}
 
         return {"ok": False, "error": f"未知 cmd={cmd}"}
+
+    def _sweep_stale_staging(self):
+        """清掉久未活動的孤兒 staging（筆電斷線後 abort 不到的遺留）。"""
+        now = time.time()
+        for sid in [s for s, e in self.staging.items()
+                    if now - e["ts"] > STAGING_STALE_S]:
+            n = len(self.staging.pop(sid)["ep"]["states"])
+            print(f"[writer] 清除孤兒 staging sid={sid[:8]}（frames={n}，"
+                  f"超過 {STAGING_STALE_S}s 無活動）")
 
     # ---------- 背景 worker：解 JPEG → 用 GPU 編碼寫入 ----------
     def _worker_loop(self):

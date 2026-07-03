@@ -95,6 +95,9 @@ class Config:
         SIDE_CAM_KEY: (1920, 1080),
     }
 
+    # 單機模式（GUI --local）：raw episodes 落地目錄；convert_raw_to_lerobot.py 從這裡讀
+    RAW_EPISODES_DIR = os.path.expanduser("~/follower_raw_episodes")
+
     # LeRobot 資料集
     DATASET_DIR = os.path.expanduser("~/follower_lerobot_dataset")
     REPO_ID = "openarm/follower_dual"
