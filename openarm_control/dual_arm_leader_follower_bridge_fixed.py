@@ -20,13 +20,15 @@ import time
 import numpy as np
 import subprocess
 import sys
+import os
+import shutil
 
 # ==========================================
 # 配置參數
 # ==========================================
 
-LEFT_CAN_INTERFACE = 'can0'
-RIGHT_CAN_INTERFACE = 'can1'
+LEFT_CAN_INTERFACE = 'can5'
+RIGHT_CAN_INTERFACE = 'can4'
 CAN_BITRATE = 1000000
 
 # 回授 ID = 指令 ID + 此 offset（實測：馬達 1→0x11, 7→0x17）
@@ -110,10 +112,18 @@ JOINT_LIMITS_DEG = {
 # CAN 自動設定
 # ==========================================
 
+def _sudo_prefix():
+    """需不需要 sudo：以 root 執行（如 privileged 容器內）就不加；
+    非 root 且系統有 sudo 才加。避免容器內因沒裝 sudo 而整個帶不起 CAN。"""
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        return []
+    return ['sudo'] if shutil.which('sudo') else []
+
+
 def setup_can_interface(interface_name):
-    """自動設定 CAN 介面"""
+    """自動設定 CAN 介面（bitrate 1M）。容器內以 root 執行、無 sudo 也可用。"""
     print(f"檢查 {interface_name} 狀態...")
-    
+
     try:
         result = subprocess.run(
             ['ip', 'link', 'show', interface_name],
@@ -121,30 +131,37 @@ def setup_can_interface(interface_name):
             text=True,
             timeout=5
         )
-        
+
         if result.returncode == 0:
             if 'state UP' in result.stdout:
                 print(f"✓ {interface_name} 已經啟動")
                 return True
     except Exception as e:
         print(f"⚠ 無法檢查 {interface_name}: {e}")
-    
+
     print(f"設定 {interface_name}...")
-    
+
+    sudo = _sudo_prefix()
     commands = [
-        ['sudo', 'ip', 'link', 'set', interface_name, 'down'],
-        ['sudo', 'ip', 'link', 'set', interface_name, 'type', 'can', 'bitrate', str(CAN_BITRATE)],
-        ['sudo', 'ip', 'link', 'set', interface_name, 'txqueuelen', '1000'],  # 解決 ENOBUFS
-        ['sudo', 'ip', 'link', 'set', interface_name, 'up']
+        sudo + ['ip', 'link', 'set', interface_name, 'down'],
+        sudo + ['ip', 'link', 'set', interface_name, 'type', 'can', 'bitrate', str(CAN_BITRATE)],
+        sudo + ['ip', 'link', 'set', interface_name, 'txqueuelen', '1000'],  # 解決 ENOBUFS
+        sudo + ['ip', 'link', 'set', interface_name, 'up']
     ]
-    
+
     for cmd in commands:
         try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if r.returncode != 0 and (r.stderr or '').strip():
+                # 'down' 對已 down 介面可能回非 0，屬正常；其餘印 stderr 助除錯
+                print(f"  ⚠ {' '.join(cmd)} → {r.stderr.strip()}")
+        except FileNotFoundError:
+            print(f"✗ 找不到指令 {cmd[0]}（容器缺 iproute2？或非 root 又無 sudo）")
+            return False
         except Exception as e:
             print(f"⚠ 執行錯誤: {e}")
             return False
-    
+
     time.sleep(0.3)
     try:
         result = subprocess.run(
@@ -158,7 +175,8 @@ def setup_can_interface(interface_name):
             return True
     except:
         pass
-    
+
+    print(f"✗ {interface_name} 帶起後仍非 UP")
     return False
 
 # ==========================================

@@ -77,10 +77,14 @@ class Config:
     #   - 填 None          ：自動指派「下一台尚未被用到的」可用裝置。
     #   - 對應不到裝置    ：該路自動停用，資料集就不含這台（不會報錯）。
     # 不知道索引？啟動時 log 會印出偵測到的裝置清單，照著填即可。
+    # Jetson Thor：left/side 在 hub 4.1，right 直插 2.2 埠。
+    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台擠同一顆
+    # hub 必爆（dmesg: Not enough bandwidth）——第三台務必走別的實體埠。
+    # left/side 對應是按埠號猜的——GUI 預覽遮鏡頭確認，不對就對調 key。
     USB_CAMERAS = {
-        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.1:1.0-video-index0",
-        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.3:1.0-video-index0",
-        SIDE_CAM_KEY:          "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.2:1.0-video-index0",
+        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.1:1.0-video-index0",
+        SIDE_CAM_KEY:          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.2:1.0-video-index0",
+        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.2:1.0-video-index0",
     }
 
     # 錄製設定

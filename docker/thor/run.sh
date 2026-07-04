@@ -4,11 +4,16 @@
 # 掛載：
 #   本腳本的「祖父級目錄」（= openarm repo 根目錄）→ /workspace
 #   ~/follower_raw_episodes、~/follower_lerobot_dataset → 容器內 /root/ 同名目錄
+#   ~/checkpoints（可用 CKPT_DIR 覆寫）→ /root/checkpoints（smolvla / pi0.5 模型權重）
 #   /dev（相機 /dev/v4l/by-path、U2D2 /dev/ttyUSB*）、X11（GUI）
 #
 # 用法：
 #   ./run.sh                  # 進互動 bash
 #   ./run.sh python3 openarm_control/dual_machine/follower_data_collect_lerobot_gui.py --local
+#   ./run.sh python3 openarm_control/dual_arm_leader_follower_bridge_fixed.py   # 遙操作
+#
+# CAN（遙操作）：can0/can1 是網路介面，靠 --network host + --privileged 直通，
+# bringup（ip link set ... bitrate 1000000）由 bridge 腳本自己做，不用先設。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,7 +26,9 @@ CONTAINER_NAME="${CONTAINER_NAME:-openarm-thor}"
 # 資料目錄（不存在先建，避免 docker 以 root 幫忙建）
 RAW_DIR="${HOME}/follower_raw_episodes"
 DATASET_DIR="${HOME}/follower_lerobot_dataset"
-mkdir -p "${RAW_DIR}" "${DATASET_DIR}"
+# 模型 checkpoint 目錄（smolvla / pi0.5 部署用；容器內見 /root/checkpoints）
+CKPT_DIR="${CKPT_DIR:-${HOME}/checkpoints}"
+mkdir -p "${RAW_DIR}" "${DATASET_DIR}" "${CKPT_DIR}"
 
 # Jetson 上有 nvidia runtime 就掛 GPU；沒有（或一般 x86 測試機）就略過
 RUNTIME_ARGS=()
@@ -32,6 +39,15 @@ fi
 # GUI：允許容器內 root 連本機 X server（tkinter 視窗）
 if command -v xhost >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
     xhost +local:root >/dev/null 2>&1 || true
+fi
+
+# 容器已在跑就直接 attach 進去，不要重新 docker run
+if docker ps --filter "name=^/${CONTAINER_NAME}$" --filter "status=running" --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
+    if [ "$#" -eq 0 ]; then
+        exec docker exec -it "${CONTAINER_NAME}" bash
+    else
+        exec docker exec -it "${CONTAINER_NAME}" "$@"
+    fi
 fi
 
 exec docker run -it --rm \
@@ -47,5 +63,6 @@ exec docker run -it --rm \
     -v "${WORKSPACE_SRC}":/workspace \
     -v "${RAW_DIR}":/root/follower_raw_episodes \
     -v "${DATASET_DIR}":/root/follower_lerobot_dataset \
+    -v "${CKPT_DIR}":/root/checkpoints \
     -w /workspace \
     "${IMAGE_TAG}" "$@"

@@ -630,8 +630,8 @@ class FollowerRecorderGUI:
         self.episode_count = self.sender.written
         self.task_description = tk.StringVar(value=Config.DEFAULT_TASK)
         self.dataset_dir = tk.StringVar(
-            value=(f"本機 {local_dir}（raw，之後批次轉檔）" if local_dir
-                   else f"{server}  (桌機 {Config.DATASET_DIR})"))
+            value=(f"local {local_dir} (raw, convert later)" if local_dir
+                   else f"{server}  (writer {Config.DATASET_DIR})"))
         self.is_recording = False
         # 邊錄邊送：開始錄製就對桌機 begin，串流執行緒錄製中持續 append 新 frames，
         # 按「儲存」只補送尾巴 + commit（近即時）、按「丟棄」abort。
@@ -652,15 +652,16 @@ class FollowerRecorderGUI:
         self.root.after(3000, self._poll_queue)
 
     def configure_styles(self):
+        # 容器內沒有 Arial/Consolas/中文字型 → 用 Linux 內建的 DejaVu，介面全英文
         self.style.configure('TFrame', background='#2b2b2b')
-        self.style.configure('TLabel', background='#2b2b2b', foreground='white', font=('Arial', 10))
-        self.style.configure('Title.TLabel', font=('Arial', 16, 'bold'))
-        self.style.configure('Subtitle.TLabel', font=('Arial', 12, 'bold'))
-        self.style.configure('Status.TLabel', font=('Arial', 12))
-        self.style.configure('Joint.TLabel', font=('Consolas', 10))
-        self.style.configure('TButton', font=('Arial', 11), padding=10)
-        self.style.configure('Record.TButton', font=('Arial', 14, 'bold'))
-        self.style.configure('TEntry', font=('Arial', 11))
+        self.style.configure('TLabel', background='#2b2b2b', foreground='white', font=('DejaVu Sans', 10))
+        self.style.configure('Title.TLabel', font=('DejaVu Sans', 16, 'bold'))
+        self.style.configure('Subtitle.TLabel', font=('DejaVu Sans', 12, 'bold'))
+        self.style.configure('Status.TLabel', font=('DejaVu Sans', 12))
+        self.style.configure('Joint.TLabel', font=('DejaVu Sans Mono', 10))
+        self.style.configure('TButton', font=('DejaVu Sans', 11), padding=10)
+        self.style.configure('Record.TButton', font=('DejaVu Sans', 14, 'bold'))
+        self.style.configure('TEntry', font=('DejaVu Sans', 11))
         self.style.configure('TLabelframe', background='#2b2b2b', foreground='white')
         self.style.configure('TLabelframe.Label', background='#2b2b2b', foreground='white', font=('Arial', 11, 'bold'))
 
@@ -678,52 +679,52 @@ class FollowerRecorderGUI:
         right_panel.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         # === 左側面板內容 ===
-        title_label = ttk.Label(left_panel, text="📊 Follower Recorder (LeRobot)", style='Title.TLabel')
+        title_label = ttk.Label(left_panel, text="Follower Recorder (LeRobot)", style='Title.TLabel')
         title_label.pack(pady=(0, 10))
 
-        info_label = ttk.Label(left_panel, text="(影像 JPEG 送桌機 GPU 編碼)", style='Subtitle.TLabel')
+        info_label = ttk.Label(left_panel, text="(dual-arm data collection)", style='Subtitle.TLabel')
         info_label.pack(pady=(0, 20))
 
         # 任務設定框
-        task_frame = ttk.LabelFrame(left_panel, text="任務設定", padding=10)
+        task_frame = ttk.LabelFrame(left_panel, text="Task", padding=10)
         task_frame.pack(fill=tk.X, pady=(0, 10))
 
-        ttk.Label(task_frame, text="任務描述（LeRobot task）：").pack(anchor=tk.W)
+        ttk.Label(task_frame, text="Task description (LeRobot task):").pack(anchor=tk.W)
         task_entry = ttk.Entry(task_frame, textvariable=self.task_description, width=40)
         task_entry.pack(fill=tk.X, pady=(5, 10))
 
-        ttk.Label(task_frame, text="桌機 writer（資料集在桌機）：").pack(anchor=tk.W)
+        ttk.Label(task_frame, text="Output (writer / local dir):").pack(anchor=tk.W)
         dir_entry = ttk.Entry(task_frame, textvariable=self.dataset_dir, width=40, state='readonly')
         dir_entry.pack(fill=tk.X, pady=(5, 0))
 
-        cams_text = "、".join(self.camera_keys) if self.camera_keys else "無"
-        ttk.Label(task_frame, text=f"相機：{cams_text}").pack(anchor=tk.W, pady=(8, 0))
+        cams_text = ", ".join(self.camera_keys) if self.camera_keys else "none"
+        ttk.Label(task_frame, text=f"Cameras: {cams_text}").pack(anchor=tk.W, pady=(8, 0))
 
         # 狀態框
-        status_frame = ttk.LabelFrame(left_panel, text="狀態", padding=10)
+        status_frame = ttk.LabelFrame(left_panel, text="Status", padding=10)
         status_frame.pack(fill=tk.X, pady=(0, 10))
 
-        self.status_label = ttk.Label(status_frame, text="⏹ 待機中", style='Status.TLabel')
+        self.status_label = ttk.Label(status_frame, text="Idle", style='Status.TLabel')
         self.status_label.pack(anchor=tk.W)
 
         self.episode_label = ttk.Label(status_frame)
         self.episode_label.pack(anchor=tk.W, pady=(5, 0))
         self._refresh_queue_label(self.episode_count, self.queued_count)
 
-        self.frame_label = ttk.Label(status_frame, text="當前 Frames: 0")
+        self.frame_label = ttk.Label(status_frame, text="Frames: 0")
         self.frame_label.pack(anchor=tk.W)
 
-        self.duration_label = ttk.Label(status_frame, text="時長: 0.0 秒")
+        self.duration_label = ttk.Label(status_frame, text="Duration: 0.0 s")
         self.duration_label.pack(anchor=tk.W)
 
         # 控制按鈕
-        control_frame = ttk.LabelFrame(left_panel, text="錄製控制", padding=10)
+        control_frame = ttk.LabelFrame(left_panel, text="Recording", padding=10)
         control_frame.pack(fill=tk.X, pady=(0, 10))
 
         self.record_btn = tk.Button(
             control_frame,
-            text="⏺ 開始錄製 (S)",
-            font=('Arial', 14, 'bold'),
+            text="START recording (S)",
+            font=('DejaVu Sans', 14, 'bold'),
             bg='#4CAF50', fg='white', activebackground='#45a049',
             command=self.toggle_recording, height=2
         )
@@ -733,24 +734,24 @@ class FollowerRecorderGUI:
         btn_frame.pack(fill=tk.X)
 
         self.save_btn = tk.Button(
-            btn_frame, text="💾 儲存 (E)", font=('Arial', 11),
+            btn_frame, text="Save (E)", font=('DejaVu Sans', 11),
             bg='#2196F3', fg='white', command=self.save_episode,
             state=tk.DISABLED, width=15
         )
         self.save_btn.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 5))
 
         self.discard_btn = tk.Button(
-            btn_frame, text="🗑 丟棄 (D)", font=('Arial', 11),
+            btn_frame, text="Discard (D)", font=('DejaVu Sans', 11),
             bg='#f44336', fg='white', command=self.discard_episode,
             state=tk.DISABLED, width=15
         )
         self.discard_btn.pack(side=tk.LEFT, expand=True, fill=tk.X)
 
         # 快捷鍵說明
-        hotkey_frame = ttk.LabelFrame(left_panel, text="快捷鍵", padding=10)
+        hotkey_frame = ttk.LabelFrame(left_panel, text="Hotkeys", padding=10)
         hotkey_frame.pack(fill=tk.X)
-        for key, desc in [("S", "開始/停止錄製"), ("E", "儲存 Episode"),
-                          ("D", "丟棄 Episode"), ("Q", "退出程式")]:
+        for key, desc in [("S", "start / stop recording"), ("E", "save episode"),
+                          ("D", "discard episode"), ("Q", "quit")]:
             ttk.Label(hotkey_frame, text=f"[{key}] {desc}").pack(anchor=tk.W)
 
         # === 右側面板內容 ===
@@ -758,7 +759,7 @@ class FollowerRecorderGUI:
         joints_container.pack(fill=tk.X, pady=(0, 10))
 
         # 左手臂關節
-        left_joints_frame = ttk.LabelFrame(joints_container, text="Follower 左臂關節 (度)", padding=10)
+        left_joints_frame = ttk.LabelFrame(joints_container, text="Follower Left Arm (deg)", padding=10)
         left_joints_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
 
         self.left_joint_labels = []
@@ -773,7 +774,7 @@ class FollowerRecorderGUI:
             self.left_joint_labels.append((value_label, progress))
 
         # 右手臂關節
-        right_joints_frame = ttk.LabelFrame(joints_container, text="Follower 右臂關節 (度)", padding=10)
+        right_joints_frame = ttk.LabelFrame(joints_container, text="Follower Right Arm (deg)", padding=10)
         right_joints_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.right_joint_labels = []
@@ -788,13 +789,13 @@ class FollowerRecorderGUI:
             self.right_joint_labels.append((value_label, progress))
 
         # 下方：攝影機影像
-        cam_frame = ttk.LabelFrame(right_panel, text="攝影機影像", padding=10)
+        cam_frame = ttk.LabelFrame(right_panel, text="Cameras", padding=10)
         cam_frame.pack(fill=tk.BOTH, expand=True)
 
         _CAM_LABELS = {
-            Config.LEFT_GRIPPER_CAM_KEY:  '左夾爪相機',
-            Config.RIGHT_GRIPPER_CAM_KEY: '右夾爪相機',
-            Config.SIDE_CAM_KEY:          '側面相機',
+            Config.LEFT_GRIPPER_CAM_KEY:  'Left gripper cam',
+            Config.RIGHT_GRIPPER_CAM_KEY: 'Right gripper cam',
+            Config.SIDE_CAM_KEY:          'Side cam',
         }
         _active_cams = {k: v for k, v in Config.USB_CAMERAS.items() if v is not None}
         _gripper_cams = [k for k in _active_cams if 'gripper' in k]
@@ -809,7 +810,7 @@ class FollowerRecorderGUI:
             for key in _gripper_cams:
                 f = ttk.Frame(row)
                 f.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
-                ttk.Label(f, text=f"🎥 {_CAM_LABELS.get(key, key)}").pack()
+                ttk.Label(f, text=_CAM_LABELS.get(key, key)).pack()
                 c = tk.Canvas(f, bg='#1a1a1a', highlightthickness=0)
                 c.pack(fill=tk.BOTH, expand=True)
                 self._cam_canvases[key]  = c
@@ -819,7 +820,7 @@ class FollowerRecorderGUI:
         for key in _other_cams:
             f = ttk.Frame(cam_frame)
             f.pack(fill=tk.BOTH, expand=True)
-            ttk.Label(f, text=f"🎥 {_CAM_LABELS.get(key, key)}").pack()
+            ttk.Label(f, text=_CAM_LABELS.get(key, key)).pack()
             c = tk.Canvas(f, bg='#1a1a1a', highlightthickness=0)
             c.pack(fill=tk.BOTH, expand=True)
             self._cam_canvases[key]  = c
@@ -827,20 +828,30 @@ class FollowerRecorderGUI:
             c.bind('<Configure>', lambda e, k=key: self._on_cam_resize(e, k))
 
         if not _active_cams:
-            ttk.Label(cam_frame, text="無相機連接", foreground='gray').pack(expand=True)
+            ttk.Label(cam_frame, text="No camera connected", foreground='gray').pack(expand=True)
 
-        # 綁定快捷鍵
-        self.root.bind('<s>', lambda e: self.toggle_recording())
-        self.root.bind('<S>', lambda e: self.toggle_recording())
-        self.root.bind('<e>', lambda e: self.save_episode())
-        self.root.bind('<E>', lambda e: self.save_episode())
-        self.root.bind('<d>', lambda e: self.discard_episode())
-        self.root.bind('<D>', lambda e: self.discard_episode())
-        self.root.bind('<q>', lambda e: self.quit_app())
-        self.root.bind('<Q>', lambda e: self.quit_app())
+        # 綁定快捷鍵：用 bind_all + keysym（大小寫/輸入法狀態都吃得到），
+        # 焦點在文字輸入框時不觸發（否則打任務描述打到 s/e/d 會誤觸錄製）
+        self.root.bind_all('<KeyPress>', self._on_hotkey)
+
+        # 開視窗後強制取得鍵盤焦點（容器/XWayland 下 WM 不一定主動給）
+        self.root.after(300, self.root.focus_force)
 
         self._setup_global_keyboard()
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
+
+    def _on_hotkey(self, event):
+        if isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            return  # 正在輸入文字，不當快捷鍵
+        key = event.keysym.lower()
+        if key == 's':
+            self.toggle_recording()
+        elif key == 'e':
+            self.save_episode()
+        elif key == 'd':
+            self.discard_episode()
+        elif key == 'q':
+            self.quit_app()
 
     def _setup_global_keyboard(self):
         if PYNPUT_AVAILABLE:
@@ -882,8 +893,8 @@ class FollowerRecorderGUI:
         self._active_stream = EpisodeStream(episode_buf, self.task_description.get())
         self._streams_inflight += 1
         self._stream_queue.put(self._active_stream)
-        self.record_btn.config(text="⏹ 停止錄製 (S)", bg='#f44336')
-        self.status_label.config(text="🔴 錄製中...")
+        self.record_btn.config(text="STOP recording (S)", bg='#f44336')
+        self.status_label.config(text="RECORDING...")
         self.save_btn.config(state=tk.DISABLED)
         self.discard_btn.config(state=tk.DISABLED)
 
@@ -892,8 +903,8 @@ class FollowerRecorderGUI:
         frame_count = self.node.stop_recording()
         if self._active_stream is not None:
             self._active_stream.finished.set()  # 通知串流：不會再有新 frame，可送尾巴
-        self.record_btn.config(text="⏺ 開始錄製 (S)", bg='#4CAF50')
-        self.status_label.config(text=f"⏸ 已停止 ({frame_count} frames)")
+        self.record_btn.config(text="START recording (S)", bg='#4CAF50')
+        self.status_label.config(text=f"Stopped ({frame_count} frames)")
         if frame_count > 0:
             self.save_btn.config(state=tk.NORMAL)
             self.discard_btn.config(state=tk.NORMAL)
@@ -916,7 +927,7 @@ class FollowerRecorderGUI:
         self.episode_count = written
         self.queued_count = queued
         over = queued >= Config.QUEUE_WARN_THRESHOLD
-        text = f"已寫入 {written}｜桌機佇列 {queued}" + ("  ⚠️積壓" if over else "")
+        text = f"written {written} | queued {queued}" + ("  [BACKLOG]" if over else "")
         try:
             self.episode_label.config(text=text, foreground=('#ff9800' if over else 'white'))
         except tk.TclError:
@@ -924,7 +935,7 @@ class FollowerRecorderGUI:
 
     def save_episode(self):
         if self.node.frame_count == 0 or self._active_stream is None:
-            messagebox.showwarning("警告", "沒有數據可以儲存！")
+            messagebox.showwarning("Warning", "No data to save!")
             return
         # 邊錄邊送：大部分 frames 已在錄製時同步到桌機，這裡只更新最終任務文字、
         # 通知串流執行緒「補送尾巴 + commit」，立刻返回 → 馬上可以錄下一段。
@@ -932,7 +943,7 @@ class FollowerRecorderGUI:
         stream.task = self.task_description.get()
         stream.decide('save')
         self.node.take_episode()  # 清空 node 指標與計數（stream 仍握有 buffer 引用）
-        self._set_send_status("📤 收尾送出中...（大部分已在錄製時同步）")
+        self._set_send_status("Finalizing... (most frames already synced)")
         self.save_btn.config(state=tk.DISABLED)
         self.discard_btn.config(state=tk.DISABLED)
 
@@ -987,7 +998,7 @@ class FollowerRecorderGUI:
                         self.sender.append_slice(sid, stream.episode_data, stream.sent, end)
                     stream.sent = end
                     self.root.after(0, lambda s=end: self._set_send_status(
-                        f"📤 邊錄邊送中...已同步 {s} frames"))
+                        f"Streaming... {s} frames synced"))
                 except Exception as e:  # noqa: BLE001
                     print(f"[stream] append 失敗，改為儲存時整段重送：{e}")
                     stream.broken = True
@@ -1005,7 +1016,7 @@ class FollowerRecorderGUI:
 
         def _progress(sent, total):
             self.root.after(0, lambda s=sent, t=total: self._set_send_status(
-                f"📤 背景重送中... {s}/{t} frames"))
+                f"Resending... {s}/{t} frames"))
 
         # 資料完整留在本地 buffer → 送失敗不算遺失：等桌機恢復（ping 通）後自動重送，
         # 直到成功為止。後面段落的儲存會排在佇列裡，等這段送完依序處理。
@@ -1033,7 +1044,7 @@ class FollowerRecorderGUI:
                 attempt += 1
                 print(f"[stream] 送出失敗（第 {attempt} 次）：{e}，資料保留中，等桌機恢復…")
                 self.root.after(0, lambda a=attempt: self._set_send_status(
-                    f"⚠️ 送桌機失敗（第 {a} 次），資料已保留，等桌機恢復後自動重送…"))
+                    f"Send failed (attempt {a}); data kept, will auto-retry..."))
                 while True:
                     time.sleep(3)
                     with self._sock_lock:
@@ -1048,21 +1059,21 @@ class FollowerRecorderGUI:
         self._refresh_queue_label(written, queued)
         if queued >= Config.QUEUE_WARN_THRESHOLD:
             # 桌機編碼跟不上收集速度 → 狀態列提醒（不跳 modal，避免打斷錄製）
-            self._set_send_status(f"⚠️ 桌機佇列積壓 {queued} 段，建議稍等再錄")
+            self._set_send_status(f"Writer backlog: {queued} episodes queued, consider pausing")
         else:
-            self._set_send_status(f"✅ 已排入桌機佇列（{num_frames} frames）")
+            self._set_send_status(f"Saved / queued ({num_frames} frames)")
 
     def _on_send_failed(self, err):
         # 資料已被 take_episode 取走且送出失敗 → 此段遺失，需重錄
-        self._set_send_status("❌ 送往桌機失敗（此段遺失，需重錄）")
-        messagebox.showerror("錯誤", f"送往桌機失敗：{err}\n此段未存，需重錄該段。")
+        self._set_send_status("Send FAILED (episode lost, please re-record)")
+        messagebox.showerror("Error", f"Send failed: {err}\nEpisode NOT saved, please re-record it.")
 
     def discard_episode(self):
-        if messagebox.askyesno("確認", "確定要丟棄當前錄製的數據嗎？"):
+        if messagebox.askyesno("Confirm", "Discard the current episode?"):
             if self._active_stream is not None and not self._active_stream.decided():
                 self._active_stream.decide('discard')  # 串流執行緒會去 abort 桌機 staging
             self.node.clear_episode()
-            self.status_label.config(text="🗑 已丟棄")
+            self.status_label.config(text="Discarded")
             self.save_btn.config(state=tk.DISABLED)
             self.discard_btn.config(state=tk.DISABLED)
 
@@ -1083,16 +1094,16 @@ class FollowerRecorderGUI:
                 progress['value'] = max(0, min(100, ((deg + 180) / 360) * 100))
 
         if self.is_recording:
-            self.frame_label.config(text=f"當前 Frames: {self.node.frame_count}")
+            self.frame_label.config(text=f"Frames: {self.node.frame_count}")
             duration = self.node.frame_count / Config.TARGET_FPS
-            self.duration_label.config(text=f"時長: {duration:.1f} 秒")
+            self.duration_label.config(text=f"Duration: {duration:.1f} s")
             if not self.node.has_command():
-                self.status_label.config(text="⚠️ 等待 Leader 指令 /arm_command...")
+                self.status_label.config(text="Waiting for leader /arm_command...")
 
         for key, canvas in self._cam_canvases.items():
             try:
                 img = self.node.camera_manager.get(key)
-                self._render_camera(canvas, self._cam_canvas_sz[key], img, f"相機未就緒\n{key}")
+                self._render_camera(canvas, self._cam_canvas_sz[key], img, f"camera not ready\n{key}")
             except Exception as e:
                 print(f"[UI] {key} 渲染失敗: {e}")
 
@@ -1111,7 +1122,7 @@ class FollowerRecorderGUI:
         else:
             canvas.delete("all")
             canvas.create_text(w // 2, h // 2, text=placeholder,
-                               fill='gray', font=('Arial', 12), justify=tk.CENTER)
+                               fill='gray', font=('DejaVu Sans', 12), justify=tk.CENTER)
 
     def _update_canvas(self, canvas, image, width, height):
         width  = max(int(width),  1)
@@ -1133,13 +1144,13 @@ class FollowerRecorderGUI:
 
     def quit_app(self):
         if self.is_recording:
-            if not messagebox.askyesno("確認", "正在錄製中，確定要退出嗎？"):
+            if not messagebox.askyesno("Confirm", "Recording in progress. Quit anyway?"):
                 return
         elif self._streams_inflight > 0:
             # 錄製中必有 in-flight 串流，上面已確認過 → 用 elif 避免連問兩次
             if not messagebox.askyesno(
-                    "確認", "尚有 episode 在送往桌機或等待儲存/丟棄，現在退出會遺失該段。\n"
-                    "確定要退出嗎？"):
+                    "Confirm", "An episode is still being sent or awaiting save/discard;\n"
+                    "quitting now will lose it. Quit anyway?"):
                 return
         try:
             self.sender.close()  # 關 ZMQ 連線；資料集 finalize 由桌機 writer service 負責

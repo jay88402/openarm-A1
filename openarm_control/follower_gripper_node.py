@@ -11,8 +11,7 @@ follower_gripper_node.py
 
 import rclpy
 from rclpy.node import Node
-from rclpy.executors import MultiThreadedExecutor
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import SingleThreadedExecutor
 from sensor_msgs.msg import JointState
 import threading
 import time
@@ -30,14 +29,19 @@ GRIPPER_PROTOCOL = 2.0
 LEFT_GRIPPER_ID = 1
 RIGHT_GRIPPER_ID = 2
 
-GRIPPER_CONTROL_RATE = 50   # Hz（115200 baud 下每週期 8 次串列收發約需 20+ms，200Hz 跑不動）
+GRIPPER_CONTROL_RATE = 50   # Hz（115200 baud 下每週期 6 次串列收發約需 15~18ms）
+GRIPPER_TEMP_READ_EVERY = 25  # 每 N 圈才讀一次溫度（溫度變化慢，省 2 次串列收發）
+
+# 串列控制跑在獨立 thread（不用 rclpy timer）：
+# timer 週期 ≤ 串列一圈耗時會讓 MultiThreadedExecutor 對「ready 但被占用」的
+# callback 忙轉搶 GIL，把串列收發拖慢百倍（實測 50Hz 掉到 0.5Hz）。
 
 # Follower 夾爪角度範圍（度）：(全合, 全開)
-LEFT_GRIPPER_RANGE_DEG  = (32.0, -1.2)   # (全合, 全開)
+LEFT_GRIPPER_RANGE_DEG  = (0.0, -60.0)   # (全合, 全開)；全開改與右爪同幅度（原 -33.2 開太少）
 RIGHT_GRIPPER_RANGE_DEG = (0.0, -60.0)   # (全合, 全開)
 
 # Leader 夾爪角度範圍（弧度）：leader=0 對應 index0（全合），leader=max 對應 index1（全開）
-LEFT_LEADER_GRIPPER_RANGE_RAD  = (0.0, 1.0)
+LEFT_LEADER_GRIPPER_RANGE_RAD  = (0.0, 0.5)   # 與右爪同幅度（原 1.0 → 靈敏度只有右爪一半）
 RIGHT_LEADER_GRIPPER_RANGE_RAD = (0.0, -0.5)
 
 GRIPPER_CURRENT_LIMIT = 1193  # XL430-W250-T 硬體最大值，等效於取消上限
@@ -249,8 +253,8 @@ class FollowerGripperNode(Node):
         self.frozen_target_deg   = {'left': 0.0,   'right': 0.0}
         self._oc_log_count       = {'left': 0,     'right': 0}
 
-        self._cb_sub   = MutuallyExclusiveCallbackGroup()
-        self._cb_timer = MutuallyExclusiveCallbackGroup()
+        self._running = True
+        self._control_thread_handle = None
 
         print("\n" + "=" * 60)
         print("Follower Gripper Node 啟動")
@@ -260,14 +264,13 @@ class FollowerGripperNode(Node):
         self._init_grippers()
 
         self.command_sub = self.create_subscription(
-            JointState, '/gripper_command', self._on_joint_command, 10,
-            callback_group=self._cb_sub
-        )
+            JointState, '/gripper_command', self._on_joint_command, 10)
         self.state_pub = self.create_publisher(JointState, '/follower_gripper_state', 10)
 
         if self.grippers:
-            self.create_timer(1.0 / GRIPPER_CONTROL_RATE, self._control_loop,
-                              callback_group=self._cb_timer)
+            self._control_thread_handle = threading.Thread(
+                target=self._control_thread, daemon=True)
+            self._control_thread_handle.start()
             print(f"\n✓ 夾爪節點就緒，訂閱 /gripper_command\n")
         else:
             print("\n⚠ 無夾爪上線，節點閒置（仍可接收指令）\n")
@@ -354,7 +357,22 @@ class FollowerGripperNode(Node):
         except Exception as e:
             self.get_logger().warn(f'gripper_command 解析失敗: {e}')
 
-    def _control_loop(self):
+    def _control_thread(self):
+        """獨立串列控制 thread：自己節拍，不經過 rclpy executor。"""
+        period = 1.0 / GRIPPER_CONTROL_RATE
+        next_t = time.monotonic()
+        cycle = 0
+        while self._running and rclpy.ok():
+            self._control_cycle(cycle)
+            cycle += 1
+            next_t += period
+            now = time.monotonic()
+            if next_t > now:
+                time.sleep(next_t - now)
+            else:
+                next_t = now  # 落後就重新對齊，不追趕
+
+    def _control_cycle(self, cycle):
         try:
             with self._lock:
                 stale = (time.time() - self.last_command_time) > 1.0
@@ -373,7 +391,8 @@ class FollowerGripperNode(Node):
                 with self._lock:
                     was_oc = self.overcurrent_active[side]
 
-                g.read_temperature()
+                if cycle % GRIPPER_TEMP_READ_EVERY == 0:
+                    g.read_temperature()
                 if not was_oc:
                     # 正常狀態：讀電流，超標就凍結
                     g.read_current()
@@ -411,6 +430,10 @@ class FollowerGripperNode(Node):
                 self.get_logger().warn(f'gripper loop 例外 #{err}: {e}')
 
     def shutdown(self):
+        # 先停控制 thread，避免跟 torque_off 同時操作串列埠
+        self._running = False
+        if self._control_thread_handle is not None:
+            self._control_thread_handle.join(timeout=2.0)
         print("\n關閉夾爪 torque...")
         for g in self.grippers.values():
             g.torque_off()
@@ -445,7 +468,7 @@ def main():
     node = None
     try:
         node = FollowerGripperNode()
-        executor = MultiThreadedExecutor()
+        executor = SingleThreadedExecutor()
         executor.add_node(node)
         executor.spin()
     except KeyboardInterrupt:
@@ -453,7 +476,8 @@ def main():
     finally:
         if node is not None:
             node.shutdown()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':
