@@ -1,8 +1,11 @@
 # OpenArm 雙臂 pi0.5（PI05）部署
 
+> **⚠️ 完整、最新的部署流程請看 [`部署指南.md`](部署指南.md)**（LoRA merge → 版本對齊 →
+> paligemma gated → 起 server/client）。本 README 只列檔案與差異；下方「patched transformers」
+> 段落是 **lerobot 0.4.4 時代的舊資訊、已作廢**，現在走 git main `192a0b92` + 標準 transformers 5.x。
+
 pi0.5 VLA 的部署腳本，結構完全對照 `openarm_smolvla_deploy/`（協定、控制邏輯、安全機制不變，
-只換 policy）。方案總覽 / RTC 參數 / 安全檢查清單請直接看
-`../openarm_smolvla_deploy/README.md` 與 `部署指南.md`，此處只寫 pi0.5 的差異。
+只換 policy）。
 
 ## 檔案
 
