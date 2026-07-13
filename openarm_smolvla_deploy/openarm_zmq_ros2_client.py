@@ -28,7 +28,7 @@ import cv2
 import rclpy
 
 # 共用控制介面（ROS2 bridge：/arm_command + /gripper_command）+ USB 相機 + canonical 16 維
-from openarm_io import Cfg, USBCameras, OpenArmIO
+from openarm_io import Cfg, USBCameras, OpenArmIO, CameraMonitor
 
 
 # =========================================================================
@@ -82,6 +82,8 @@ def main():
                     help="RTC 重疊 timestep 的融合函式（= 官方 AGGREGATE_FUNCTIONS）")
     ap.add_argument("--chunk-threshold", type=float, default=0.5,
                     help="佇列剩餘比例 ≤ 此值才送新觀測（= 官方 chunk_size_threshold）")
+    ap.add_argument("--monitor", action="store_true",
+                    help="開 tkinter 視窗即時預覽三路相機（確認視野/左右對應）")
     args = ap.parse_args()
 
     rclpy.init()
@@ -96,6 +98,7 @@ def main():
     if not cams.keys:
         print("[ERR] 無相機，結束。")
         return
+    monitor = CameraMonitor(cams) if args.monitor else None
 
     link = ZMQLink(args.server)
 
@@ -180,6 +183,8 @@ def main():
         pass
     finally:
         sched["run"] = False
+        if monitor:
+            monitor.stop()
         cams.stop()
         link.close()
         io.destroy_node()

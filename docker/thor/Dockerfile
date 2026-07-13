@@ -88,8 +88,8 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-insta
         "packaging>=24.2,<26" "numpy>=2,<2.3" \
     && python3 -m pip install --no-cache-dir --break-system-packages \
         --extra-index-url ${TORCH_INDEX_URL} \
-        "lerobot[smolvla,pi] @ https://github.com/huggingface/lerobot/archive/${LEROBOT_REF}.tar.gz" \
-        "peft>=0.18.0,<1.0.0" sentencepiece
+        "lerobot[smolvla,pi,dataset] @ https://github.com/huggingface/lerobot/archive/${LEROBOT_REF}.tar.gz" \
+        sentencepiece
 
 # pi0.5（pi05）推論：本 commit 的 [pi] extra = 標準 transformers（main 要求 5.4–5.6；openpi 需要的
 # siglip/gemma/paligemma 修改已上游進 transformers 5.x），上面 [smolvla,pi] extra 已自動裝好，
@@ -100,10 +100,14 @@ RUN python3 -c "import lerobot, transformers; import lerobot.processor.relative_
 from lerobot.processor.pipeline import ProcessorStepRegistry as R; R.get('relative_actions_processor'); \
 print('pi05 deps OK: lerobot', lerobot.__version__, '/ transformers', transformers.__version__, '/ relative_actions_processor registered')"
 
-# 進容器自動 source ROS
-RUN printf '#!/bin/bash\nset -e\nsource /opt/ros/%s/setup.bash\nexec "$@"\n' "${ROS_DISTRO}" \
-        > /ros_entrypoint.sh \
-    && chmod +x /ros_entrypoint.sh \
+# 進容器自動 source ROS；收工時把 bind mount 的檔案交還給主機使用者
+#   容器內跑的是 root（CAN bringup / serial 需要），寫到 bind mount 的錄製資料、
+#   __pycache__、HF 快取在主機上都會變成 root:root，主機使用者刪不掉也改不動。
+#   run.sh 會帶 HOST_UID/HOST_GID 進來；啟動時先修上一輪殘留，結束時（含 docker stop
+#   的 SIGTERM）再 chown 一次，涵蓋這期間 docker exec 寫出的檔案。
+#   注意：ENTRYPOINT 不能 exec "$@"，否則 shell 被取代、trap 不會觸發。
+COPY entrypoint.sh /ros_entrypoint.sh
+RUN chmod +x /ros_entrypoint.sh \
     && echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc
 
 WORKDIR /workspace

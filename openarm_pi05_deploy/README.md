@@ -45,7 +45,7 @@ ValueError: An incorrect transformer version is used, please create an issue ...
 ## 跑起來（docker/thor 單機為例）
 
 ```bash
-# 主機：把 checkpoint 放到 ~/checkpoints/（run.sh 會掛到容器 /root/checkpoints）
+# 主機：把 checkpoint 放到 repo 內 checkpoints/（run.sh 會掛到容器 /root/checkpoints）
 # 終端 1：推論 server
 cd docker/thor && ./run.sh bash
 ./openarm_pi05_deploy/start_inference_server.sh /root/checkpoints/pi05/pretrained_model

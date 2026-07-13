@@ -1,5 +1,10 @@
 # 模型 checkpoint（過大，不進 repo）
 checkpoint/
+checkpoints/
+ckpt/
+
+# HF 下載快取（docker/thor/run.sh 掛進容器 /root/.cache/huggingface）
+.cache/
 
 # 訓練輸出 + 重建資料集（11GB+；資料集可由 scripts/fix_static_arm_dims.py 重生）
 content/

@@ -38,13 +38,19 @@ class Cfg:
     # canonical idx → /gripper_command 名稱（2 夾爪，= leader publish_gripper_states）
     GRIPPER_MAP = [(7, "openarm_left_finger_joint1"), (15, "openarm_right_finger_joint1")]
 
-    # 相機鍵（= 資料集 observation.images.<key>）+ USB 裝置路徑（與收資料腳本一致）
+    # 相機鍵（= 資料集 observation.images.<key>）+ USB 裝置路徑
+    # （與 Jetson Thor 收資料腳本 dual_machine/follower_lerobot_common.py 一致）
+    # Jetson Thor：left 在 hub 4.2.4，right 在 4.2.3，side 在 hub 4.1。
+    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台共用同一條
+    # 上行鏈路時第三台必餓死（開得起來但 read() 全失敗）。三台全掛在 hub Dev 003
+    # 底下，靠換孔位解不掉——需 uvcvideo quirks=128（FIX_BANDWIDTH），見
+    # /etc/modprobe.d/uvcvideo.conf。
     CAM_KEYS = ["left_gripper", "right_gripper", "side"]
     SIDE_CAM_KEY = "side"
     USB_CAMERAS = {
-        "left_gripper":  "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.1:1.0-video-index0",
-        "right_gripper": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.3:1.0-video-index0",
-        "side":          "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.2:1.0-video-index0",
+        "left_gripper":  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.4.1:1.0-video-index0",
+        "right_gripper": "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.3:1.0-video-index0",
+        "side":          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.2:1.0-video-index0",
     }
     IMG_W, IMG_H, CAM_FPS = 640, 480, 30
     # side 感光元件原生 1920x1080（16:9），要求 4:3 會被韌體裁掉左右視野，
@@ -78,7 +84,7 @@ class USBCameras:
         self._lock = threading.Lock()
         self._run = True
         for key, dev in Cfg.USB_CAMERAS.items():
-            cap = cv2.VideoCapture(dev)
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)  # 與收資料腳本一致，避免選到 GStreamer 後端
             # 務必設 MJPG：三台 YUYV（尤其 side 1080p）會超出 USB 2.0 頻寬 → select() timeout
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             cap_w, cap_h = Cfg.CAPTURE_RESOLUTIONS.get(key, (Cfg.IMG_W, Cfg.IMG_H))
@@ -121,6 +127,74 @@ class USBCameras:
                 c.release()
             except Exception:
                 pass
+
+
+# =========================================================================
+# 相機畫面監控視窗（部署時確認視野 / 左右對應 / 畫面有無卡死）
+# =========================================================================
+class CameraMonitor:
+    """tkinter 即時預覽 USBCameras 的畫面（三路併排、各縮半、標鏡頭名）。
+
+    用 tkinter 而非 cv2.imshow：docker/thor 容器內的 cv2 是 headless 版沒有 GUI，
+    tkinter + PIL 則與收資料 GUI 同一套、已驗證可用。
+    整個 tk 迴圈跑在獨立 daemon 執行緒，所有 GUI 呼叫都留在該執行緒內；
+    無 DISPLAY 時印警告後自動略過，不影響控制迴圈。
+    """
+
+    def __init__(self, cams, title="OpenArm 相機監控", fps=15.0):
+        self.cams = cams
+        self.title = title
+        self.period_ms = max(int(1000.0 / fps), 1)
+        self._run = True
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _loop(self):
+        try:
+            import tkinter as tk
+            from PIL import Image, ImageTk
+        except ImportError as e:
+            print(f"[monitor] 缺 tkinter/PIL，略過監控：{e!r}")
+            return
+        try:
+            root = tk.Tk()
+        except Exception as e:  # noqa: BLE001  無 DISPLAY（純 ssh 等）
+            print(f"[monitor] 開不了視窗（無 DISPLAY？），略過監控：{e!r}")
+            return
+        root.title(self.title)
+        labels, photos = {}, {}
+        for col, k in enumerate(self.cams.keys):
+            tk.Label(root, text=k).grid(row=0, column=col)
+            labels[k] = tk.Label(root)
+            labels[k].grid(row=1, column=col, padx=2, pady=2)
+        root.protocol("WM_DELETE_WINDOW", self.stop)  # 關視窗 = 停監控，客戶端照跑
+
+        def tick():
+            if not self._run:
+                root.destroy()
+                return
+            for k in self.cams.keys:
+                img = self.cams.get(k)  # RGB，PIL 直接吃
+                if img is not None:
+                    photos[k] = ImageTk.PhotoImage(
+                        Image.fromarray(img).resize((Cfg.IMG_W // 2, Cfg.IMG_H // 2)))
+                    labels[k].configure(image=photos[k])
+            root.after(self.period_ms, tick)
+
+        tick()
+        root.mainloop()
+        # tk 物件必須在本執行緒內回收：tick↔root 的參考循環若留給 interpreter
+        # shutdown 時的主執行緒 GC，會觸發 Tcl_AsyncDelete abort（exit 134）
+        photos.clear()
+        labels.clear()
+        del tick, root
+        import gc
+        gc.collect()
+
+    def stop(self):
+        self._run = False
+        if threading.current_thread() is not self._t:  # 從 WM_DELETE 回呼進來時不能 join 自己
+            self._t.join(timeout=2.0)
 
 
 # =========================================================================

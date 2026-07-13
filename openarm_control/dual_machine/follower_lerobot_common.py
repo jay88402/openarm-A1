@@ -77,14 +77,16 @@ class Config:
     #   - 填 None          ：自動指派「下一台尚未被用到的」可用裝置。
     #   - 對應不到裝置    ：該路自動停用，資料集就不含這台（不會報錯）。
     # 不知道索引？啟動時 log 會印出偵測到的裝置清單，照著填即可。
-    # Jetson Thor：left/side 在 hub 4.1，right 直插 2.2 埠。
-    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台擠同一顆
-    # hub 必爆（dmesg: Not enough bandwidth）——第三台務必走別的實體埠。
-    # left/side 對應是按埠號猜的——GUI 預覽遮鏡頭確認，不對就對調 key。
+    # Jetson Thor：left/right 在 hub 4.2 底下，side 掛在 root port 2（原 RealSense 孔）。
+    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台共用同一條 hub
+    # 上行鏈路時第三台會餓死（開得起來但 read() 全失敗）。side 改插 root port 2 後三台
+    # 分屬不同上行鏈路，實測可同時串流、零失敗幀，不需 uvcvideo quirks。
+    # → side 務必插在 root port 2，插回 4.x 的 hub 會重現餓死問題。
+    # left/right 以畫面中的紅色急停鈕辨識（看得到急停鈕的是 left）。
     USB_CAMERAS = {
-        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.1:1.0-video-index0",
-        SIDE_CAM_KEY:          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.2:1.0-video-index0",
-        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.2:1.0-video-index0",
+        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.4.1:1.0-video-index0",
+        SIDE_CAM_KEY:          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.1:1.0-video-index0",
+        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.3:1.0-video-index0",
     }
 
     # 錄製設定
@@ -93,10 +95,13 @@ class Config:
     IMAGE_HEIGHT = 480
 
     # 相機擷取解析度（key→(w, h)，未列出的用 IMAGE_WIDTH x IMAGE_HEIGHT）。
-    # side 相機感光元件原生 1920x1080（16:9），直接要 4:3 會被韌體裁掉左右視野，
-    # 故以原生解析度擷取，再等比縮小＋上下補黑邊（letterbox）成 640x480。
+    # side 相機感光元件原生 16:9，直接要 4:3 會被韌體裁掉左右視野，故以 16:9 擷取，
+    # 再等比縮小＋上下補黑邊（letterbox）成 640x480。
+    # 用 1280x720 而非 1920x1080：後者在 USB 2.0 上實測只有 14 fps（不到 TARGET_FPS
+    # 的一半，錄進資料集的 side 幀會有一半是重複的舊幀），720p 可跑滿 ~28 fps 且同為
+    # 16:9、視野不變。
     CAPTURE_RESOLUTIONS = {
-        SIDE_CAM_KEY: (1920, 1080),
+        SIDE_CAM_KEY: (1280, 720),
     }
 
     # 單機模式（GUI --local）：raw episodes 落地目錄；convert_raw_to_lerobot.py 從這裡讀

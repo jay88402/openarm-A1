@@ -4,7 +4,8 @@
 # 掛載：
 #   本腳本的「祖父級目錄」（= openarm repo 根目錄）→ /workspace
 #   ~/follower_raw_episodes、~/follower_lerobot_dataset → 容器內 /root/ 同名目錄
-#   ~/checkpoints（可用 CKPT_DIR 覆寫）→ /root/checkpoints（smolvla / pi0.5 模型權重）
+#   <repo>/checkpoints（可用 CKPT_DIR 覆寫）→ /root/checkpoints（smolvla / pi0.5 模型權重）
+#   <repo>/.cache/huggingface（可用 HF_CACHE_DIR 覆寫）→ /root/.cache/huggingface（HF 下載快取，持久化）
 #   /dev（相機 /dev/v4l/by-path、U2D2 /dev/ttyUSB*）、X11（GUI）
 #
 # 用法：
@@ -14,6 +15,10 @@
 #
 # CAN（遙操作）：can0/can1 是網路介面，靠 --network host + --privileged 直通，
 # bringup（ip link set ... bitrate 1000000）由 bridge 腳本自己做，不用先設。
+#
+# 檔案權限：容器內跑 root（CAN / serial 需要），寫到 bind mount 的檔案在主機上會是
+# root:root。這裡把 HOST_UID/HOST_GID 傳進去，entrypoint.sh 會在容器啟動與結束時
+# 把上面那些掛載目錄 chown 回主機使用者。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,8 +32,11 @@ CONTAINER_NAME="${CONTAINER_NAME:-openarm-thor}"
 RAW_DIR="${HOME}/follower_raw_episodes"
 DATASET_DIR="${HOME}/follower_lerobot_dataset"
 # 模型 checkpoint 目錄（smolvla / pi0.5 部署用；容器內見 /root/checkpoints）
-CKPT_DIR="${CKPT_DIR:-${HOME}/checkpoints}"
-mkdir -p "${RAW_DIR}" "${DATASET_DIR}" "${CKPT_DIR}"
+# 預設放在專案工作空間內，跟著 repo 走
+CKPT_DIR="${CKPT_DIR:-${WORKSPACE_SRC}/checkpoints}"
+# HF 下載快取（paligemma tokenizer 等）也放專案內，容器 --rm 後不會丟
+HF_CACHE_DIR="${HF_CACHE_DIR:-${WORKSPACE_SRC}/.cache/huggingface}"
+mkdir -p "${RAW_DIR}" "${DATASET_DIR}" "${CKPT_DIR}" "${HF_CACHE_DIR}"
 
 # HF token（pi0.5 部署要 tokenize gated 的 google/paligemma-3b-pt-224）。
 # 不寫死在檔案：從 host 環境變數帶進容器。用前先 `export HF_TOKEN=hf_...`（該帳號要已接受
@@ -67,10 +75,14 @@ exec docker run -it --rm \
     -v /dev:/dev \
     -e DISPLAY="${DISPLAY:-:0}" \
     -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" \
+    -e HOST_UID="$(id -u)" \
+    -e HOST_GID="$(id -g)" \
     -v /tmp/.X11-unix:/tmp/.X11-unix \
     -v "${WORKSPACE_SRC}":/workspace \
     -v "${RAW_DIR}":/root/follower_raw_episodes \
     -v "${DATASET_DIR}":/root/follower_lerobot_dataset \
     -v "${CKPT_DIR}":/root/checkpoints \
+    -v "${HF_CACHE_DIR}":/root/.cache/huggingface \
     -w /workspace \
+    -e HF_TOKEN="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" \
     "${IMAGE_TAG}" "$@"
