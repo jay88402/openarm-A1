@@ -30,6 +30,14 @@ DATASET_DIR="${HOME}/follower_lerobot_dataset"
 CKPT_DIR="${CKPT_DIR:-${HOME}/checkpoints}"
 mkdir -p "${RAW_DIR}" "${DATASET_DIR}" "${CKPT_DIR}"
 
+# HF token（pi0.5 部署要 tokenize gated 的 google/paligemma-3b-pt-224）。
+# 不寫死在檔案：從 host 環境變數帶進容器。用前先 `export HF_TOKEN=hf_...`（該帳號要已接受
+# https://huggingface.co/google/paligemma-3b-pt-224 授權）。錄製/遙操作用不到，可留空。
+if [ -z "${HF_TOKEN:-}" ]; then
+    echo "[run.sh] 注意：HF_TOKEN 未設。pi0.5 部署會因 gated paligemma 而 401；" >&2
+    echo "         需要的話先 export HF_TOKEN=hf_...（錄製/遙操作可忽略此訊息）。" >&2
+fi
+
 # Jetson 上有 nvidia runtime 就掛 GPU；沒有（或一般 x86 測試機）就略過
 RUNTIME_ARGS=()
 if docker info 2>/dev/null | grep -q 'Runtimes:.*nvidia'; then
@@ -44,9 +52,9 @@ fi
 # 容器已在跑就直接 attach 進去，不要重新 docker run
 if docker ps --filter "name=^/${CONTAINER_NAME}$" --filter "status=running" --format '{{.Names}}' | grep -qx "${CONTAINER_NAME}"; then
     if [ "$#" -eq 0 ]; then
-        exec docker exec -it "${CONTAINER_NAME}" bash
+        exec docker exec -it -e HF_TOKEN="${HF_TOKEN:-}" "${CONTAINER_NAME}" bash
     else
-        exec docker exec -it "${CONTAINER_NAME}" "$@"
+        exec docker exec -it -e HF_TOKEN="${HF_TOKEN:-}" "${CONTAINER_NAME}" "$@"
     fi
 fi
 

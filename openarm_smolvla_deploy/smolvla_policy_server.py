@@ -27,11 +27,12 @@ import zmq
 
 
 class Engine:
-    def __init__(self, ckpt, device):
+    def __init__(self, ckpt, device, static_guard=True):
         import torch
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
         from lerobot.policies.factory import make_pre_post_processors
         from lerobot.policies.utils import prepare_observation_for_inference
+        from norm_guard import NormGuard
 
         self.torch = torch
         self.prep = prepare_observation_for_inference
@@ -42,6 +43,14 @@ class Engine:
         self.policy.eval()
         self.policy.reset()
         self.pre, self.post = make_pre_post_processors(self.policy.config, ckpt)
+        # 靜止維守門員：舊 checkpoint（左臂未常數化的資料集訓的）必須開——左臂 state
+        # 只要偏 0.001 rad，右臂 chunk MAE 就 4x（詳見 norm_guard.py）。
+        # 修復後資料集訓的 ckpt 會自動偵測為 no-op，不需改任何參數。
+        self.guard = NormGuard(ckpt) if static_guard else None
+        if self.guard is not None:
+            print(self.guard.report())
+            if not self.guard.active:
+                self.guard = None
         print("[server] policy 就緒。")
 
     def reset(self):
@@ -49,7 +58,10 @@ class Engine:
 
     def chunk(self, state, images, task, n):
         """回 action chunk：list[np.float32(16,)]，已反正規化的真實角 θ。"""
-        obs = {"observation.state": np.asarray(state, np.float32)}
+        state = np.asarray(state, np.float32)
+        if self.guard is not None:
+            state = self.guard.sanitize_state(state)
+        obs = {"observation.state": state}
         for k, img in images.items():
             obs[f"observation.images.{k}"] = img  # HxWx3 uint8 RGB
         with self.torch.inference_mode():
@@ -59,9 +71,12 @@ class Engine:
             if ch.ndim != 3:
                 ch = ch.unsqueeze(0)
             ch = ch[:, :n, :]
-            return [self.post(ch[:, i, :]).detach().to("cpu").numpy()
-                    .astype(np.float32).reshape(-1)[:16]
-                    for i in range(ch.shape[1])]
+            out = [self.post(ch[:, i, :]).detach().to("cpu").numpy()
+                   .astype(np.float32).reshape(-1)[:16]
+                   for i in range(ch.shape[1])]
+            if self.guard is not None:
+                out = [self.guard.sanitize_action(a) for a in out]
+            return out
 
 
 def main():
@@ -70,9 +85,11 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=5555)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--no-static-guard", action="store_true",
+                    help="關閉靜止維守門員（僅供對照實驗；舊 checkpoint 關了右臂會壞）")
     args = ap.parse_args()
 
-    eng = Engine(args.ckpt, args.device)
+    eng = Engine(args.ckpt, args.device, static_guard=not args.no_static_guard)
     ctx = zmq.Context()
     sock = ctx.socket(zmq.REP)
     sock.bind(f"tcp://{args.host}:{args.port}")

@@ -59,7 +59,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 \
         can-utils \
     && rm -rf /var/lib/apt/lists/* \
-    && pip3 install --no-cache-dir --break-system-packages \
+    && python3 -m pip install --no-cache-dir --break-system-packages \
         pynput \
         dynamixel-sdk \
         grpcio \
@@ -78,17 +78,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu130
 # lerobot main HEAD（2026-07-04），第一批含 relative_actions_processor 的 commit
 ARG LEROBOT_REF=192a0b92820dab7571602e4d77909d7f931b30f0
-RUN pip3 install --no-cache-dir --break-system-packages \
+RUN python3 -m pip install --no-cache-dir --break-system-packages \
         --index-url ${TORCH_INDEX_URL} \
         "torch<2.11" "torchvision<0.26"
 # packaging / numpy 是 apt 裝的（無 RECORD，pip 無法解除安裝），先用 --ignore-installed
 # 蓋新版到 /usr/local（sys.path 優先），lerobot 那步才不會在 Attempting uninstall 炸掉
-RUN pip3 install --no-cache-dir --break-system-packages --ignore-installed \
+# peft：讓部署機能「就地 merge」LoRA adapter（merge_on_device.py），推論本身不需要 peft。
+RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-installed \
         "packaging>=24.2,<26" "numpy>=2,<2.3" \
-    && pip3 install --no-cache-dir --break-system-packages \
+    && python3 -m pip install --no-cache-dir --break-system-packages \
         --extra-index-url ${TORCH_INDEX_URL} \
         "lerobot[smolvla,pi] @ https://github.com/huggingface/lerobot/archive/${LEROBOT_REF}.tar.gz" \
-        sentencepiece
+        "peft>=0.18.0,<1.0.0" sentencepiece
 
 # pi0.5（pi05）推論：本 commit 的 [pi] extra = 標準 transformers（main 要求 5.4–5.6；openpi 需要的
 # siglip/gemma/paligemma 修改已上游進 transformers 5.x），上面 [smolvla,pi] extra 已自動裝好，

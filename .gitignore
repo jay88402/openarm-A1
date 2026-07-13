@@ -1,6 +1,12 @@
 # 模型 checkpoint（過大，不進 repo）
 checkpoint/
 
+# 訓練輸出 + 重建資料集（11GB+；資料集可由 scripts/fix_static_arm_dims.py 重生）
+content/
+
+# HF 模型/dataset 快取（docker/train/run.sh 預設寫在這，約 1.4GB+）
+.hf-cache/
+
 # 資料集
 *.7z
 *.zip
