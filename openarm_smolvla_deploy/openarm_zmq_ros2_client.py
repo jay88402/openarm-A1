@@ -17,6 +17,9 @@
   python openarm_zmq_ros2_client.py --server <GPU機IP>:5555 \
       --task "stack the red cube on the blue cube"
   # 接馬達：加 --execute
+  # 右臂 8 維 ckpt（openarm_3task_right 訓的）：加 --right-only
+  #   → state/action 只走右臂 canonical [8:16]、相機只開 right_gripper+side、
+  #     左臂+左夾爪全程鎖在啟動時的實測姿勢（不動）。server 端不用改。
 """
 import argparse
 import threading
@@ -54,15 +57,24 @@ class ZMQLink:
             raise RuntimeError("server: " + str(resp.get("error")))
         return resp
 
-    def get_chunk(self, state16, images, task, n):
-        """送觀測 → 取 action chunk（list[np.float32(16,)]）。影像 JPEG 壓縮。"""
+    def get_chunk(self, state, images, task, n, dim=16):
+        """送觀測 → 取 action chunk（list[np.float32(dim,)]）。影像 JPEG 壓縮。
+
+        dim = client 端模式的 action 維度（雙臂 16 / 右臂-only 8）。server 回的維度
+        跟 ckpt 走，不符時直接報錯——抓「--right-only 與 ckpt 沒對上」這種配置錯誤。
+        """
         jpg = {}
         for k, img in images.items():
             ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
             if ok:
                 jpg[k] = buf.tobytes()
-        resp = self._rpc({"cmd": "chunk", "state": state16, "images": jpg, "task": task, "n": int(n)})
-        return [np.asarray(a, np.float32).reshape(-1)[:16] for a in resp["chunk"]]
+        resp = self._rpc({"cmd": "chunk", "state": state, "images": jpg, "task": task, "n": int(n)})
+        out = [np.asarray(a, np.float32).reshape(-1) for a in resp["chunk"]]
+        if out and out[0].size != dim:
+            raise RuntimeError(
+                f"server 回傳 action {out[0].size} 維，client 期望 {dim} 維——"
+                f"檢查 --right-only 旗標與 server 載入的 ckpt 是否匹配")
+        return out
 
     def close(self):
         self.sock.close(0)
@@ -84,20 +96,33 @@ def main():
                     help="佇列剩餘比例 ≤ 此值才送新觀測（= 官方 chunk_size_threshold）")
     ap.add_argument("--monitor", action="store_true",
                     help="開 tkinter 視窗即時預覽三路相機（確認視野/左右對應）")
+    ap.add_argument("--right-only", action="store_true",
+                    help="右臂 8 維 ckpt：state/action 只走右臂 canonical [8:16]、"
+                         "相機只開 right_gripper+side、左臂鎖啟動時實測姿勢")
     args = ap.parse_args()
+
+    dim = 8 if args.right_only else 16
+    cam_keys = Cfg.RIGHT_CAM_KEYS if args.right_only else Cfg.CAM_KEYS
 
     rclpy.init()
     io = OpenArmIO("openarm_zmq_client")
-    cams = USBCameras()
+    cams = USBCameras(cam_keys)
     threading.Thread(target=rclpy.spin, args=(io,), daemon=True).start()
 
+    missing = [k for k in cam_keys if k not in cams.keys]
+    if missing:
+        print(f"[ERR] 缺相機 {missing}（ckpt 需要 {cam_keys}），結束。")
+        return
     print("[wait] 等 /follower_*_state + /follower_gripper_state 與相機 …")
     while rclpy.ok() and not (io.ready()
                               and all(cams.get(k) is not None for k in cams.keys)):
         time.sleep(0.1)
-    if not cams.keys:
-        print("[ERR] 無相機，結束。")
-        return
+
+    def obs_state():
+        """餵模型的 state：雙臂 16 維；右臂-only 取 canonical [8:16] 共 8 維。"""
+        s = io.state16()
+        return s[Cfg.RIGHT_SLICE] if args.right_only else s
+
     monitor = CameraMonitor(cams) if args.monitor else None
 
     link = ZMQLink(args.server)
@@ -116,7 +141,7 @@ def main():
     }
     aggregate_fn = AGG[args.aggregate_fn]
 
-    sched = {"queue": {}, "latest": -1, "chunk_len": 1, "run": True}  # queue: ts -> theta(np16)
+    sched = {"queue": {}, "latest": -1, "chunk_len": 1, "run": True}  # queue: ts -> theta(dim,)
     lock = threading.Lock()
     period = 1.0 / Cfg.CONTROL_HZ
 
@@ -141,10 +166,10 @@ def main():
             if not ready:
                 time.sleep(0.002)
                 continue
-            state = io.state16()
+            state = obs_state()
             images = {k: cams.get(k) for k in cams.keys if cams.get(k) is not None}
             try:
-                chunk = link.get_chunk(state, images, args.task, args.actions_per_chunk)
+                chunk = link.get_chunk(state, images, args.task, args.actions_per_chunk, dim=dim)
             except Exception as e:  # noqa: BLE001  Jetson 網路打嗝 → 稍候重試，佇列照常排空
                 print("[zmq] error:", repr(e))
                 time.sleep(0.2)
@@ -158,7 +183,11 @@ def main():
     print(f"[run] RTC 控制迴圈開始。agg={args.aggregate_fn} thr={args.chunk_threshold} "
           f"dry-run={not args.execute}  Ctrl-C 結束。")
 
-    last_cmd = io.state16().copy()
+    last_cmd = obs_state().copy()
+    # 右臂-only：左臂 7 關節 + 左夾爪鎖在啟動當下的實測姿勢（模型沒學左臂，不能讓它動）
+    left_hold = io.state16()[:8].copy() if args.right_only else None
+    if left_hold is not None:
+        print("[run] right-only：左臂鎖定 θ=", np.round(left_hold, 3))
     try:
         while rclpy.ok():
             t0 = time.time()
@@ -172,10 +201,12 @@ def main():
                 theta = last_cmd                       # 佇列空 → hold
             theta = np.clip(theta, last_cmd - args.max_step_rad, last_cmd + args.max_step_rad)
             last_cmd = theta
+            # publish 前才組回 canonical 16 維；RTC 佇列/clip 全程走模型維度
+            out16 = np.concatenate([left_hold, theta]) if args.right_only else theta
             if args.execute:
-                io.publish_command(theta)
+                io.publish_command(out16)
             else:
-                print("[dry] θ=", np.round(theta, 3))
+                print("[dry] θ=", np.round(out16, 3))
             dt = period - (time.time() - t0)
             if dt > 0:
                 time.sleep(dt)

@@ -46,6 +46,10 @@ class Cfg:
     # 分屬不同上行鏈路，實測可同時串流、零失敗幀，不需 uvcvideo quirks。
     # → side 務必插在 root port 2，插回 4.x 的 hub 會重現餓死問題。
     CAM_KEYS = ["left_gripper", "right_gripper", "side"]
+    # 右臂-only 資料集（openarm_3task_right，8 維）只錄這兩路——部署 8 維 ckpt 時相機也只開這兩路
+    RIGHT_CAM_KEYS = ["right_gripper", "side"]
+    # 右臂 8 維 = canonical [8:16]（R1..R7 + R夾），與 8 維資料集 state/action 同序
+    RIGHT_SLICE = slice(8, 16)
     SIDE_CAM_KEY = "side"
     USB_CAMERAS = {
         "left_gripper":  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.4.1:1.0-video-index0",
@@ -85,11 +89,15 @@ def letterbox(img, out_w, out_h):
 
 
 class USBCameras:
-    def __init__(self):
+    def __init__(self, keys=None):
+        """keys=None 開全部（Cfg.CAM_KEYS）；右臂-only 模式傳 Cfg.RIGHT_CAM_KEYS 就不碰左相機。"""
         self.frames, self.caps, self.keys = {}, {}, []
         self._lock = threading.Lock()
         self._run = True
+        wanted = Cfg.CAM_KEYS if keys is None else list(keys)
         for key, dev in Cfg.USB_CAMERAS.items():
+            if key not in wanted:
+                continue
             cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)  # 與收資料腳本一致，避免選到 GStreamer 後端
             # 務必設 MJPG：三台 YUYV（尤其 side 1080p）會超出 USB 2.0 頻寬 → select() timeout
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))

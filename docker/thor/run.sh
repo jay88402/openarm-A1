@@ -84,5 +84,5 @@ exec docker run -it --rm \
     -v "${CKPT_DIR}":/root/checkpoints \
     -v "${HF_CACHE_DIR}":/root/.cache/huggingface \
     -w /workspace \
-    -e HF_TOKEN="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" \
+    -e HF_TOKEN="${HF_TOKEN:-}" \
     "${IMAGE_TAG}" "$@"

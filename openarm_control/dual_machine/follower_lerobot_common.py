@@ -54,6 +54,18 @@ TASKS = {
         "repo_id":     "openarm/follower_red_can",
         "instruction": "pick up the red can and place it in the box",
     },
+    "greenpepper": {
+        "raw":         "~/follower_raw_episodes/greenpepper",
+        "dataset":     "~/follower_lerobot_dataset/greenpepper",
+        "repo_id":     "openarm/follower_greenpepper",
+        "instruction": "pick up the green pepper and place it in the box",
+    },
+    "banana": {
+        "raw":         "~/follower_raw_episodes/banana",
+        "dataset":     "~/follower_lerobot_dataset/banana",
+        "repo_id":     "openarm/follower_banana",
+        "instruction": "pick up the banana and place it in the box",
+    },
     # 舊的 200 集 / 11GB，raw 仍在頂層、尚未轉檔。要轉那批就用這個：
     #     OPENARM_TASK=legacy_dual python3 convert_raw_to_lerobot.py
     "legacy_dual": {

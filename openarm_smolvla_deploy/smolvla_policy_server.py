@@ -43,6 +43,9 @@ class Engine:
         self.policy.eval()
         self.policy.reset()
         self.pre, self.post = make_pre_post_processors(self.policy.config, ckpt)
+        # ckpt 的 action 維度（雙臂 16 / 右臂-only 8）；輸出切到這個維度防 padding 殘留
+        self.act_dim = self.policy.config.output_features["action"].shape[0]
+        print(f"[server] action 維度 = {self.act_dim}")
         # 靜止維守門員：舊 checkpoint（左臂未常數化的資料集訓的）必須開——左臂 state
         # 只要偏 0.001 rad，右臂 chunk MAE 就 4x（詳見 norm_guard.py）。
         # 修復後資料集訓的 ckpt 會自動偵測為 no-op，不需改任何參數。
@@ -57,7 +60,10 @@ class Engine:
         self.policy.reset()
 
     def chunk(self, state, images, task, n):
-        """回 action chunk：list[np.float32(16,)]，已反正規化的真實角 θ。"""
+        """回 action chunk：list[np.float32(D,)]，已反正規化的真實角 θ。
+
+        D 跟 ckpt 走（雙臂 16 / 右臂-only 8）；state 維度也必須與 ckpt 一致
+        （右臂-only 時 client 加 --right-only 只送 8 維）。"""
         state = np.asarray(state, np.float32)
         if self.guard is not None:
             state = self.guard.sanitize_state(state)
@@ -67,12 +73,12 @@ class Engine:
         with self.torch.inference_mode():
             obs = self.prep(obs, self.device, task, "openarm_dual")
             obs = self.pre(obs)
-            ch = self.policy.predict_action_chunk(obs)      # (B,50,16)，smolvla 已 unpad 到 16
+            ch = self.policy.predict_action_chunk(obs)      # (B,50,D)，smolvla 已 unpad 到 ckpt 維度
             if ch.ndim != 3:
                 ch = ch.unsqueeze(0)
             ch = ch[:, :n, :]
             out = [self.post(ch[:, i, :]).detach().to("cpu").numpy()
-                   .astype(np.float32).reshape(-1)[:16]
+                   .astype(np.float32).reshape(-1)[:self.act_dim]
                    for i in range(ch.shape[1])]
             if self.guard is not None:
                 out = [self.guard.sanitize_action(a) for a in out]

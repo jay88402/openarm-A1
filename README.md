@@ -1,94 +1,165 @@
-# OpenArm 雙臂 VLA — 遙操作、資料蒐集與 SmolVLA 部署
+# OpenArm 雙臂 VLA — 遙操作、資料蒐集與 VLA 部署（SmolVLA / pi0.5）
 
-在 [OpenArm](https://github.com/enactic/openarm)(Enactic 開源雙臂機械臂)上,以 leader-follower 遙操作蒐集
-LeRobot v2 資料集,finetune **SmolVLA**(LeRobot 原生 `SmolVLAPolicy`),並跨機部署到實體手臂。
+在 [OpenArm](https://github.com/enactic/openarm)（Enactic 開源雙臂機械臂）上，以 leader-follower 遙操作蒐集
+LeRobot 資料集，finetune VLA（**SmolVLA** / **pi0.5**），並部署回實體手臂。
 
 ```
-Leader 雙臂(Dynamixel)遙操作
+Leader 雙臂（Dynamixel）遙操作
         │  /arm_command(14) + /gripper_command(2)
         ▼
-Follower 雙臂 + 夾爪(bridge 驅動)+ USB 相機 ×3
-        │  follower_data_collect_lerobot_gui.py
+Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機 ×3
+        │  收資料 GUI（raw episodes）→ convert_raw_to_lerobot.py
         ▼
-LeRobot v2 資料集(observation.state 16 維 / action 16 維 /
-                   observation.images.{left_gripper, right_gripper, side})
-        │  train_smolvla.sh 或 Colab notebook
+LeRobot 資料集
+  主線：右臂-only 8 維（openarm_3task_right，相機 right_gripper + side，fps 20）
+  舊線：雙臂 16 維（相機 ×3）
+        │  docker/train（lerobot-train）或 Colab
         ▼
-SmolVLA checkpoint
-        │  smolvla_policy_server.py(GPU 機)× openarm_zmq_ros2_client.py(手臂機)
+VLA checkpoint（SmolVLA / pi0.5）
+        │  policy server（GPU）× ROS2 client（手臂機），ZMQ 或 openpi websocket
         ▼
-實機推論(ZMQ 跨機,RTC chunk-blending @30Hz)
+實機推論（RTC chunk-blending @20Hz）
 ```
 
 ## Repo 結構
 
 | 路徑 | 內容 |
 |---|---|
-| [`openarm_control/`](openarm_control/) | 遙操作與資料蒐集:leader 讀取發布、leader→follower bridge、夾爪節點、LeRobot 資料集蒐集 GUI、udev 設定;`dual_machine/` 為雙機蒐集(筆電 GUI → 桌機 GPU 編碼寫入,見 [HOWTO](openarm_control/dual_machine/HOWTO_雙機收資料.md)) |
-| [`openarm_smolvla_deploy/`](openarm_smolvla_deploy/) | 訓練與部署:finetune 腳本、ZMQ / gRPC / in-process 三種推論方案(詳見其 [README](openarm_smolvla_deploy/README.md) 與[部署指南](openarm_smolvla_deploy/部署指南.md)) |
-| [`docs/`](docs/) | 專案文件:[VLA 專案交接文件](docs/openarm_vla_project_handoff.md)(目標、架構、關鍵設計約束)、[資料蒐集進度記錄](docs/PROGRESS.md)、[A100 訓練提速筆記](docs/smolvla_A100_提速.md) |
-| [`notebooks/`](notebooks/) | `smolvla_finetune_colab_fixed.ipynb` — Colab finetune 流程 |
-| [`scripts/`](scripts/) | `start.sh` — conda 環境啟動(activate lerobot + 清除 ROS/Isaac 衝突的環境變數,請用 `source` 執行) |
+| [`openarm_control/`](openarm_control/) | 遙操作與資料蒐集：leader 發布、leader→follower bridge、夾爪節點、收資料 GUI、raw→LeRobot 轉檔（[HOWTO](openarm_control/dual_machine/HOWTO_雙機收資料.md)） |
+| [`openarm_smolvla_deploy/`](openarm_smolvla_deploy/) | SmolVLA 訓練與部署：ZMQ server/client、`--right-only` 8 維模式、norm_guard（[部署指南](openarm_smolvla_deploy/部署指南.md)） |
+| [`openarm_pi05_deploy/`](openarm_pi05_deploy/) | pi0.5（lerobot 版）部署：LoRA merge、ZMQ server（port **5556**）；client 共用 smolvla 那支 |
+| [`openarm_pi05_openpi_deploy/`](openarm_pi05_openpi_deploy/) | pi0.5（**openpi 官方架構**）訓練與部署：websocket server/client，LoRA 免 merge |
+| [`docker/thor/`](docker/thor/) | **手臂機容器**（Jetson Thor，arm64）：ROS2 + 相機 + CAN，錄資料與部署都在裡面跑 |
+| [`docker/train/`](docker/train/) | **訓練容器**（x86_64 + NVIDIA GPU）：lerobot + peft，無 ROS（[README](docker/train/README.md)） |
+| [`scripts/`](scripts/) | `eval_openloop_smolvla.py`（開環評估，維度自適應）、`fix_static_arm_dims.py`（舊 16 維資料集左臂修補） |
+| [`docs/`](docs/) | [VLA 專案交接文件](docs/openarm_vla_project_handoff.md)、[進度記錄](docs/PROGRESS.md)、[A100 提速筆記](docs/smolvla_A100_提速.md) |
+| [`notebooks/`](notebooks/) | Colab 訓練 notebook（smolvla / pi0.5 openpi） |
 
-模型 checkpoint 與資料集不進 repo(見 `.gitignore`)。
+模型 checkpoint 與資料集不進 repo（見 `.gitignore`）。
 
-## 系統需求
+## Docker（兩個映像，各司其職）
 
-- **手臂機(client)**:ROS2 Humble、Python 3.10、Dynamixel SDK、OpenCV;三台 USB 相機(左右夾爪 + side)
-- **GPU 機(server)**:conda env `lerobot`(lerobot ≥0.4.4、torch、CUDA);推論只需 `pyzmq`,client 端不需 torch
-- 兩機同網域,ZMQ port 5555
+| | `openarm-thor`（手臂機） | `openarm-train`（訓練機） |
+|---|---|---|
+| 平台 | Jetson Thor（arm64，JetPack 7） | x86_64 + NVIDIA GPU |
+| 內容 | ROS2 + 相機 + CAN + lerobot 推論 | lerobot + peft + torch（無 ROS） |
+| Build | `cd docker/thor && ./build.sh` | `cd docker/train && ./build.sh` |
+| 進入 | `./run.sh`（已在跑就自動 attach，開幾個終端都行） | `./run.sh`（進 bash）或 `./run.sh <指令>` |
 
-## 快速開始
+- 掛載：repo → `/workspace`；thor 另掛 `~/follower_raw_episodes`、`~/follower_lerobot_dataset`、
+  `<repo>/checkpoints` → `/root/` 同名目錄。
+- **HF_TOKEN**：pi0.5 需要（gated paligemma），進容器前先 `export HF_TOKEN=hf_...`
+  （帳號需已接受 [paligemma-3b-pt-224](https://huggingface.co/google/paligemma-3b-pt-224) 授權）。
+  SmolVLA 與純錄資料用不到。**token 一律走環境變數，不要寫進任何檔案。**
 
-### 1. 遙操作 + 收資料(手臂機)
+## 最短啟動指令（docker 啟動後）
 
-```bash
-# 一次性:設定 U2D2 udev symlink(/dev/u2d2_leader、/dev/u2d2_gripper)
-python openarm_control/setup_u2d2_udev.py
+以下皆假設已 `cd docker/thor`（手臂機）或 `cd docker/train`（訓練機）。
+`./run.sh <指令>` 每叫一次就是容器內一個終端。
 
-# 分別啟動:leader 發布、bridge、夾爪節點
-python openarm_control/leader_dual_arm_ros2_publisher.py
-python openarm_control/dual_arm_leader_follower_bridge_fixed.py
-python openarm_control/follower_gripper_node.py
-
-# 收資料 GUI(直接寫 LeRobot v2 資料集到 ~/follower_lerobot_dataset)
-python openarm_control/follower_data_collect_lerobot_gui.py
-```
-
-雙機蒐集(筆電收、桌機 GPU 編碼寫入)見 [`openarm_control/dual_machine/HOWTO_雙機收資料.md`](openarm_control/dual_machine/HOWTO_雙機收資料.md)。
-
-### 2. 訓練(GPU 機)
-
-```bash
-conda activate lerobot
-bash openarm_smolvla_deploy/train_smolvla.sh ~/follower_lerobot_dataset ~/ckpt/openarm_smolvla
-```
-
-或用 `notebooks/smolvla_finetune_colab_fixed.ipynb` 在 Colab 訓練(提速技巧見 `docs/smolvla_A100_提速.md`)。
-
-### 3. 部署(ZMQ 跨機,方案 B)
+### 遙操作（thor 容器，3 個終端）
 
 ```bash
-# GPU 機
-python openarm_smolvla_deploy/smolvla_policy_server.py --ckpt <ckpt路徑> --host 0.0.0.0 --port 5555
-
-# 手臂機(先 dry-run,確認後加 --execute)
-python openarm_smolvla_deploy/openarm_zmq_ros2_client.py --server <GPU機IP>:5555 --task "<與訓練一致的task>"
+./run.sh python3 openarm_control/leader_dual_arm_ros2_publisher.py        # leader 讀取發布
+./run.sh python3 openarm_control/dual_arm_leader_follower_bridge_fixed.py # bridge（自帶 CAN bringup）
+./run.sh python3 openarm_control/follower_gripper_node.py                 # 夾爪
 ```
 
-完整步驟與故障排除見 [`openarm_smolvla_deploy/部署指南.md`](openarm_smolvla_deploy/部署指南.md)。
+### 收資料（thor 容器，遙操作跑著，再開一個終端）
+
+收資料是**任務導向**的：`OPENARM_TASK` 從 `follower_lerobot_common.py` 的 `TASKS`
+登記表選任務（決定 raw/資料集路徑、repo_id、語言指令），**沒設就直接拒跑**。
+新任務先在登記表加一筆。注意要用 `env` 前綴——`run.sh` 不轉發主機環境變數：
+
+```bash
+./run.sh env OPENARM_TASK=red_can \
+  python3 openarm_control/dual_machine/follower_data_collect_lerobot_gui.py --local
+# raw 落地 /root/follower_raw_episodes/<task>/（= 主機同名目錄），零編碼零網路
+```
+
+收完批次轉檔（右臂-only 主線；語言指令自動帶登記表那句，`--task` 只在要覆寫舊
+佔位字串時才需要）：
+
+```bash
+./run.sh env OPENARM_TASK=red_can \
+  python3 openarm_control/dual_machine/convert_raw_to_lerobot.py --right-only
+```
+
+### 訓練 SmolVLA（train 容器，x86 GPU 機）
+
+```bash
+cd docker/train
+WORK_DIR=$HOME ./run.sh lerobot-train \
+  --policy.type=smolvla \
+  --policy.pretrained_path=lerobot/smolvla_base \
+  --dataset.repo_id=openarm/openarm_3task_right \
+  --dataset.root=/workspace/follower_lerobot_dataset/openarm_3task_right \
+  --batch_size=32 --num_workers=8 --steps=20000 --save_freq=2000 \
+  --output_dir=/workspace/openarm/content/smolvla_output_3task_right \
+  --job_name=smolvla_3task_right \
+  --policy.device=cuda --policy.push_to_hub=false --wandb.enable=false
+```
+
+（`WORK_DIR=$HOME` 把家目錄掛成 `/workspace`，容器內才看得到 `~/follower_lerobot_dataset`。
+實測 RTX PRO 6000：batch 32 約 1.35 step/s，20k steps ≈ 4 小時。
+pi0.5 LoRA 訓練指令見 [`docker/train/README.md`](docker/train/README.md)。）
+
+### 部署 SmolVLA（thor 容器單機，2 個終端）
+
+```bash
+# 終端 1：推論 server（ckpt 放主機 <repo>/checkpoints/，容器內見 /root/checkpoints）
+./run.sh bash
+./openarm_smolvla_deploy/start_inference_server.sh /root/checkpoints/<ckpt>/pretrained_model
+
+# 終端 2：client（遙操作的 bridge + 夾爪節點要跑著；leader 發布器「不要」跑）
+./run.sh python3 openarm_smolvla_deploy/openarm_zmq_ros2_client.py \
+  --server 127.0.0.1:5555 --right-only \
+  --task "pick up the green pepper and place it in the box"
+# dry-run 確認 θ 合理後加 --execute
+```
+
+- **`--right-only`** = 8 維右臂 ckpt 專用（目前主線）：state/action 只走右臂、相機只開
+  right_gripper + side、左臂鎖啟動姿勢。16 維舊 ckpt 拿掉此旗標即可，旗標與 ckpt
+  對不上時 client 會直接報錯。
+- 跨機（GPU 機跑 server、手臂機跑 client）：server 改在 GPU 機 `conda activate lerobot` 起，
+  client `--server <GPU機IP>:5555`，防火牆放行 5555。完整流程與故障排除見
+  [部署指南](openarm_smolvla_deploy/部署指南.md)。
+
+### 部署 pi0.5
+
+- **lerobot 版**（ZMQ，port 5556，LoRA 需先 merge）：
+  ```bash
+  ./run.sh bash
+  ./openarm_pi05_deploy/start_inference_server.sh /root/checkpoints/pi05/pretrained_model
+  ./run.sh python3 openarm_smolvla_deploy/openarm_zmq_ros2_client.py --server 127.0.0.1:5556 --task "..."
+  ```
+  詳見 [`openarm_pi05_deploy/部署指南.md`](openarm_pi05_deploy/部署指南.md)。
+- **openpi 版**（websocket，port 8000，LoRA 免 merge）：見
+  [`openarm_pi05_openpi_deploy/README.md`](openarm_pi05_openpi_deploy/README.md)。
+
+## 資料語義（關鍵約束）
+
+- canonical 16 維 = `[左7臂, 左夾(7), 右7臂, 右夾(15)]`；**右臂-only 8 維 = canonical [8:16]**。
+- `observation.state` = follower 關節**實測** position（`/follower_*_state`）。
+- `action` = leader 的**原始關節指令**（`/arm_command` + `/gripper_command`，真實關節角 rad）。
+  ⚠️ 不要用 bridge 的 `/follower_*_command`（含馬達 scale 的內部編碼值）當 action。
+- **fps = 20**（`CONTROL_HZ` = 收資料 `TARGET_FPS`，兩邊必須一致——action 是絕對關節角，
+  不一致等於把動作放快/放慢）。
+- task 字串部署時要與資料集**一字不差**：
+  `pick up the {green pepper|red can|yarn ball} and place it in the box`。
 
 ## 相機設定重點
 
-- 三台 USB 相機統一 **640×480 @30fps、MJPG**(必須 MJPG,YUYV 會超出 USB 2.0 頻寬)。
-- **side 相機**感光元件原生 1920×1080(16:9),直接要求 4:3 會被韌體裁掉左右視野,
-  故以 1920×1080 擷取後 **letterbox**(等比縮放 + 上下補黑邊)成 640×480,並旋轉 180°。
-  收資料端與部署端(`openarm_io.py`)處理完全一致——訓練與推論的影像幾何必須相同。
+- 三台 USB 相機統一 **640×480、MJPG**（必須 MJPG，YUYV 會超出 USB 2.0 頻寬）。
+- **side 相機**以原生 1920×1080 擷取後 letterbox 成 640×480 並旋轉 180°（直接要 4:3 或 720p
+  都會被韌體裁掉視野）。收資料端與部署端（`openarm_io.py`）處理完全一致。
+- Jetson Thor：side 必須插 root port 2（同 hub 三台會餓死第三台）。
 
-## 資料語義(關鍵約束)
+## 踩雷索引
 
-- `observation.state` = follower 關節**實測** position(`/follower_*_state`,16 維 canonical:左 7 臂 + 左夾 + 右 7 臂 + 右夾)
-- `action` = leader 的**原始關節指令**(`/arm_command` + `/gripper_command`,同 16 維 canonical、真實關節角 rad)
-- ⚠️ 不要用 bridge 的 `/follower_*_command`(含馬達 scale 的內部編碼值)當 action
-
-更多設計決策與踩雷點見 [`docs/openarm_vla_project_handoff.md`](docs/openarm_vla_project_handoff.md)。
+| 症狀 | 去哪看 |
+|---|---|
+| 16 維舊資料集：左臂靜止 → MEAN_STD 正規化炸右臂 | `scripts/fix_static_arm_dims.py`、`openarm_smolvla_deploy/norm_guard.py`（8 維主線已根治） |
+| ckpt 載入 `pretrained_revision not valid` | 訓練/推論 lerobot 版本落差，[部署指南 §5](openarm_smolvla_deploy/部署指南.md) |
+| pi0.5 lerobot processor `KeyError` | 版本反覆改名，改走 openpi：`openarm_pi05_openpi_deploy/` |
+| 更多設計決策 | [`docs/openarm_vla_project_handoff.md`](docs/openarm_vla_project_handoff.md) |
