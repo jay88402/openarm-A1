@@ -265,7 +265,9 @@ def main():
 
     videos = args.dst / "videos"          # 影片沒改 → symlink 共用，不複製 500MB
     if not videos.exists():
-        os.symlink((args.src / "videos").resolve(), videos, target_is_directory=True)
+        # 相對路徑：Docker 掛載點不同時（/home/... → /workspace）絕對路徑會斷鏈
+        target = os.path.relpath((args.src / "videos").resolve(), args.dst.resolve())
+        os.symlink(target, videos, target_is_directory=True)
     print("  [videos] symlink → 原始資料集")
     print(f"\n完成。訓練時加 --dataset.root={args.dst}")
 

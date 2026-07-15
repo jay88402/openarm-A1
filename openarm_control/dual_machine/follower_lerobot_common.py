@@ -192,11 +192,15 @@ class LeRobotWriter:
     ——lerobot 0.4.4 會自動挑 NVIDIA 硬編 h264_nvenc，偵測不到硬編就 fallback libsvtav1。
     """
 
-    def __init__(self, root, repo_id, camera_keys):
+    def __init__(self, root, repo_id, camera_keys, joint_names=None, fps=None):
         self.LeRobotDataset = _load_lerobot_dataset()
         self.root = Path(root)
         self.repo_id = repo_id
         self.camera_keys = list(camera_keys)  # 在資料集存活期間固定
+        # joint_names/fps 可覆寫（如單臂轉檔、raw meta 記錄的實際收集 fps）；
+        # 不帶則沿用 Config 預設，收資料端行為不變。
+        self.joint_names = list(joint_names) if joint_names else list(Config.ALL_JOINT_NAMES)
+        self.fps = int(fps) if fps else Config.TARGET_FPS
         self.dataset = self._open_or_create()
 
         # 偵測 add_frame / save_episode 是否接受 task 參數（版本差異）
@@ -207,13 +211,13 @@ class LeRobotWriter:
         features = {
             "observation.state": {
                 "dtype": "float32",
-                "shape": (Config.NUM_JOINTS,),
-                "names": Config.ALL_JOINT_NAMES,
+                "shape": (len(self.joint_names),),
+                "names": self.joint_names,
             },
             "action": {
                 "dtype": "float32",
-                "shape": (Config.NUM_JOINTS,),
-                "names": Config.ALL_JOINT_NAMES,
+                "shape": (len(self.joint_names),),
+                "names": self.joint_names,
             },
         }
         for key in self.camera_keys:
@@ -283,7 +287,7 @@ class LeRobotWriter:
         num_cams = max(len(self.camera_keys), 1)
         create_kwargs = dict(
             repo_id=self.repo_id,
-            fps=Config.TARGET_FPS,
+            fps=self.fps,
             root=str(self.root),
             robot_type=Config.ROBOT_TYPE,
             features=self._build_features(),
