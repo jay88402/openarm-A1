@@ -47,24 +47,32 @@ TASKS = {
         "dataset":     "~/follower_lerobot_dataset/yarn",
         "repo_id":     "openarm/follower_yarn_ball",
         "instruction": "pick up the yarn ball and place it in the box",
+        "pick":        "pick up the yarn ball",
+        "place":       "place the yarn ball in the box",
     },
     "red_can": {
         "raw":         "~/follower_raw_episodes/red_can",
         "dataset":     "~/follower_lerobot_dataset/red_can",
         "repo_id":     "openarm/follower_red_can",
         "instruction": "pick up the red can and place it in the box",
+        "pick":        "pick up the red can",
+        "place":       "place the red can in the box",
     },
     "greenpepper": {
         "raw":         "~/follower_raw_episodes/greenpepper",
         "dataset":     "~/follower_lerobot_dataset/greenpepper",
         "repo_id":     "openarm/follower_greenpepper",
         "instruction": "pick up the green pepper and place it in the box",
+        "pick":        "pick up the green pepper",
+        "place":       "place the green pepper in the box",
     },
     "banana": {
         "raw":         "~/follower_raw_episodes/banana",
         "dataset":     "~/follower_lerobot_dataset/banana",
         "repo_id":     "openarm/follower_banana",
         "instruction": "pick up the banana and place it in the box",
+        "pick":        "pick up the banana",
+        "place":       "place the banana in the box",
     },
     # 舊的 200 集 / 11GB，raw 仍在頂層、尚未轉檔。要轉那批就用這個：
     #     OPENARM_TASK=legacy_dual python3 convert_raw_to_lerobot.py
@@ -198,6 +206,12 @@ class Config:
 
     # 寫進資料集的語言指令（VLA 就是靠這句 condition），同樣來自登記表
     DEFAULT_TASK = _T["instruction"]
+
+    # pick / place 兩段各自的語言指令（follower_data_collect_pickplace_gui.py 用）。
+    # 同一段實演在 pick→place 邊界切成兩個 episode，各帶下面這句 task。
+    # 登記表沒設 pick/place 就退回整段 instruction（不會壞，只是兩段同一句）。
+    PICK_TASK = _T.get("pick", _T["instruction"])
+    PLACE_TASK = _T.get("place", _T["instruction"])
 
     # === 雙機收集：桌機 writer service 的預設位址（host:port）====================
     # 筆電端連這台桌機；可用 --server 覆寫。桌機端 bind 用 --bind（預設 0.0.0.0:此port）。

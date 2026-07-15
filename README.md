@@ -1,14 +1,14 @@
 ## 最短啟動指令（docker 啟動後）
 
 以下皆假設已 `cd docker/thor`（手臂機）或 `cd docker/train`（訓練機）。
-`./run.sh <指令>` 每叫一次就是容器內一個終端。
+`./run.sh  `
 
 ### 遙操作（thor 容器，3 個終端）
 
 ```bash
-./run.sh python3 openarm_control/leader_dual_arm_ros2_publisher.py        # leader 讀取發布
-./run.sh python3 openarm_control/dual_arm_leader_follower_bridge_fixed.py # bridge（自帶 CAN bringup）
-./run.sh python3 openarm_control/follower_gripper_node.py                 # 夾爪
+python3 openarm_control/leader_dual_arm_ros2_publisher.py        # leader 讀取發布
+python3 openarm_control/dual_arm_leader_follower_bridge_fixed.py # bridge（自帶 CAN bringup）
+python3 openarm_control/follower_gripper_node.py                 # 夾爪
 ```
 
 ### 收資料（thor 容器，遙操作跑著，再開一個終端）
@@ -18,10 +18,25 @@
 新任務先在登記表加一筆。注意要用 `env` 前綴——`run.sh` 不轉發主機環境變數：
 
 ```bash
-./run.sh env OPENARM_TASK=red_can \
+  env OPENARM_TASK=red_can \
   python3 openarm_control/dual_machine/follower_data_collect_lerobot_gui.py --local
 ```
 **env OPENARM_TASK=red_can 可換為 greenpepper,yarn,banana或是去follower_lerobot_common新增任務**
+
+#### 收資料（pick / place 拆段版）
+
+同一段連續實演，**自動切成 pick + place 兩個 episode**（各帶自己的語言指令：
+`TASKS` 登記表的 `pick` / `place` 兩句）。只支援單機落地（`--local`），之後照舊
+`convert_raw_to_lerobot.py` 轉檔（逐段讀 `meta.task`，兩段各自進資料集）。
+
+```bash
+  env OPENARM_TASK=red_can \
+  python3 openarm_control/dual_machine/follower_data_collect_pickplace_gui.py
+```
+
+操作（動作全程不中斷）：`S` 開始 → **抓穩的瞬間按一次 `SPACE`** 標 pick→place 邊界 →
+`S` 停止 → `E` 存（切成兩段落地）／`D` 丟棄。
+沒標 `SPACE` 邊界的話 `E` 會拒存（紅字提示，按 `S` 重錄）。
 
 
 # OpenArm 雙臂 VLA — 遙操作、資料蒐集與 VLA 部署（SmolVLA / pi0.5）
@@ -127,7 +142,7 @@ WORK_DIR=$HOME ./run.sh lerobot-train \
 ```
 
 （`WORK_DIR=$HOME` 把家目錄掛成 `/workspace`，容器內才看得到 `~/follower_lerobot_dataset`。
-實測 RTX PRO 6000：batch 32 約 1.35 step/s，20k steps ≈ 4 小時。
+
 pi0.5 LoRA 訓練指令見 [`docker/train/README.md`](docker/train/README.md)。）
 
 ### 部署 SmolVLA（thor 容器單機，2 個終端）
