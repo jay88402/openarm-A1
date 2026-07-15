@@ -59,7 +59,7 @@ from follower_lerobot_common import Config, jpeg_encode, send_obj, recv_obj
 
 # GUI
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, filedialog
 from PIL import Image as PILImage, ImageTk
 
 # 嘗試導入 pynput
@@ -123,7 +123,11 @@ class USBCameraManager:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
         cap.set(cv2.CAP_PROP_FPS, self.fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # 不可設 1：V4L2 佇列只有一個 buffer 時，本執行緒握著它處理的期間驅動程式沒有
+        # 空 buffer 可放下一張影格，那張就被丟掉 → 實得幀率剛好砍半
+        # （實測 side 1080p：BUFFERSIZE=1 → 14.9fps，=4 → 29.7fps）。
+        # 背景執行緒持續 drain，佇列不會積壓，所以加深 buffer 不會增加延遲。
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 4)
         self._caps[key] = cap
         self._active_keys.append(key)
         t = threading.Thread(target=self._poll_loop, args=(key, cap), daemon=True)
@@ -840,33 +844,75 @@ class FollowerRecorderGUI:
         self._setup_global_keyboard()
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
 
+    def _dispatch_hotkey(self, key):
+        """統一派發快捷鍵（主執行緒）。tk bind_all 與 pynput 全域監聽是「兩條」路徑：
+        視窗有焦點時同一次按鍵會兩邊都觸發 → toggle_recording 開了又立刻停、
+        save_episode 第二次跳 modal 警告卡住 GUI。這裡以 300ms 去重（同時擋鍵盤自動重複）。"""
+        now = time.monotonic()
+        last = getattr(self, '_last_hotkey', {})
+        if now - last.get(key, 0.0) < 0.3:
+            return
+        last[key] = now
+        self._last_hotkey = last
+        action = {'s': self.toggle_recording, 'e': self.save_episode,
+                  'd': self.discard_episode, 'q': self.quit_app}.get(key)
+        if action:
+            action()
+
     def _on_hotkey(self, event):
         if isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text)):
             return  # 正在輸入文字，不當快捷鍵
-        key = event.keysym.lower()
-        if key == 's':
-            self.toggle_recording()
-        elif key == 'e':
-            self.save_episode()
-        elif key == 'd':
-            self.discard_episode()
-        elif key == 'q':
-            self.quit_app()
+        self._dispatch_hotkey(event.keysym.lower())
+
+    # ------------------------------------------------------------------
+    # 懸浮訊息（toast）：取代 modal 跳窗——不搶焦點、不擋操作、自動消失
+    # ------------------------------------------------------------------
+    def _toast(self, text, level='info', ms=2500):
+        colors = {'info': '#323232', 'warn': '#e65100', 'error': '#b71c1c'}
+        old = getattr(self, '_toast_win', None)
+        if old is not None:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+        win = tk.Toplevel(self.root)
+        win.overrideredirect(True)  # 無邊框、不進工作列、不搶焦點
+        try:
+            win.attributes('-topmost', True)
+        except tk.TclError:
+            pass
+        tk.Label(win, text=text, bg=colors.get(level, colors['info']), fg='white',
+                 font=('DejaVu Sans', 12, 'bold'), padx=16, pady=8).pack()
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2
+        y = self.root.winfo_rooty() + self.root.winfo_height() - win.winfo_height() - 40
+        win.geometry(f'+{max(x, 0)}+{max(y, 0)}')
+        self._toast_win = win
+        win.after(ms, win.destroy)
+
+    def _confirm_twice(self, action, message):
+        """非阻塞二段確認：3 秒內再觸發一次同一動作才算確認（取代 askyesno modal）。"""
+        now = time.monotonic()
+        pending = getattr(self, '_pending_confirm', {})
+        if now - pending.get(action, 0.0) < 3.0:
+            pending[action] = 0.0  # 消耗掉，避免第三按又直接通過
+            self._pending_confirm = pending
+            return True
+        pending[action] = now
+        self._pending_confirm = pending
+        self._toast(message, level='warn', ms=3000)
+        return False
 
     def _setup_global_keyboard(self):
         if PYNPUT_AVAILABLE:
             def on_global_press(key):
                 try:
-                    if key.char == 's':
-                        self.root.after(0, self.toggle_recording)
-                    elif key.char == 'e':
-                        self.root.after(0, self.save_episode)
-                    elif key.char == 'd':
-                        self.root.after(0, self.discard_episode)
-                    elif key.char == 'q':
-                        self.root.after(0, self.quit_app)
+                    ch = key.char
                 except AttributeError:
-                    pass
+                    return
+                if ch in ('s', 'e', 'd', 'q'):
+                    # Tk 非執行緒安全 → 丟回主執行緒，由 _dispatch_hotkey 與 bind_all 去重
+                    self.root.after(0, lambda c=ch: self._dispatch_hotkey(c))
             self.keyboard_listener = keyboard.Listener(on_press=on_global_press)
             self.keyboard_listener.start()
             print("Global keyboard listener started (S/E/D/Q)")
@@ -935,7 +981,7 @@ class FollowerRecorderGUI:
 
     def save_episode(self):
         if self.node.frame_count == 0 or self._active_stream is None:
-            messagebox.showwarning("Warning", "No data to save!")
+            self._toast("No data to save", level='warn')
             return
         # 邊錄邊送：大部分 frames 已在錄製時同步到桌機，這裡只更新最終任務文字、
         # 通知串流執行緒「補送尾巴 + commit」，立刻返回 → 馬上可以錄下一段。
@@ -1066,16 +1112,18 @@ class FollowerRecorderGUI:
     def _on_send_failed(self, err):
         # 資料已被 take_episode 取走且送出失敗 → 此段遺失，需重錄
         self._set_send_status("Send FAILED (episode lost, please re-record)")
-        messagebox.showerror("Error", f"Send failed: {err}\nEpisode NOT saved, please re-record it.")
+        self._toast(f"Send failed: {err} — episode NOT saved, please re-record",
+                    level='error', ms=6000)
 
     def discard_episode(self):
-        if messagebox.askyesno("Confirm", "Discard the current episode?"):
-            if self._active_stream is not None and not self._active_stream.decided():
-                self._active_stream.decide('discard')  # 串流執行緒會去 abort 桌機 staging
-            self.node.clear_episode()
-            self.status_label.config(text="Discarded")
-            self.save_btn.config(state=tk.DISABLED)
-            self.discard_btn.config(state=tk.DISABLED)
+        if not self._confirm_twice('discard', "Press D / Discard again to confirm"):
+            return
+        if self._active_stream is not None and not self._active_stream.decided():
+            self._active_stream.decide('discard')  # 串流執行緒會去 abort 桌機 staging
+        self.node.clear_episode()
+        self.status_label.config(text="Discarded")
+        self.save_btn.config(state=tk.DISABLED)
+        self.discard_btn.config(state=tk.DISABLED)
 
     def update_display(self):
         positions = self.node.get_joint_positions()
@@ -1144,13 +1192,12 @@ class FollowerRecorderGUI:
 
     def quit_app(self):
         if self.is_recording:
-            if not messagebox.askyesno("Confirm", "Recording in progress. Quit anyway?"):
+            if not self._confirm_twice('quit', "Recording! Press Q again to quit anyway"):
                 return
         elif self._streams_inflight > 0:
             # 錄製中必有 in-flight 串流，上面已確認過 → 用 elif 避免連問兩次
-            if not messagebox.askyesno(
-                    "Confirm", "An episode is still being sent or awaiting save/discard;\n"
-                    "quitting now will lose it. Quit anyway?"):
+            if not self._confirm_twice(
+                    'quit', "Episode still sending / unsaved — press Q again to quit"):
                 return
         try:
             self.sender.close()  # 關 ZMQ 連線；資料集 finalize 由桌機 writer service 負責
@@ -1188,6 +1235,11 @@ def main():
     print("=" * 70)
     print("  Follower Data Recorder - Dual Arm（筆電端 / 只管收資料）")
     print("=" * 70)
+    print()
+    print(f"任務：{Config.ACTIVE_TASK}   (OPENARM_TASK)")
+    print(f"  語言指令：{Config.DEFAULT_TASK!r}")
+    print(f"  raw 落地：{Config.RAW_EPISODES_DIR}")
+    print(f"  repo_id ：{Config.REPO_ID}")
     print()
     print("action 來源（leader 原始角度）：")
     print(f"  arm J1-J7:   {Config.LEADER_COMMAND_TOPIC}  (openarm_left/right_joint1-7)")

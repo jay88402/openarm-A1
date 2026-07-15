@@ -27,8 +27,8 @@ import shutil
 # 配置參數
 # ==========================================
 
-LEFT_CAN_INTERFACE = 'can5'
-RIGHT_CAN_INTERFACE = 'can4'
+LEFT_CAN_INTERFACE = 'can4'
+RIGHT_CAN_INTERFACE = 'can5'
 CAN_BITRATE = 1000000
 
 # 回授 ID = 指令 ID + 此 offset（實測：馬達 1→0x11, 7→0x17）

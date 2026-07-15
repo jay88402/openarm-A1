@@ -38,21 +38,33 @@ class Cfg:
     # canonical idx → /gripper_command 名稱（2 夾爪，= leader publish_gripper_states）
     GRIPPER_MAP = [(7, "openarm_left_finger_joint1"), (15, "openarm_right_finger_joint1")]
 
-    # 相機鍵（= 資料集 observation.images.<key>）+ USB 裝置路徑（與收資料腳本一致）
+    # 相機鍵（= 資料集 observation.images.<key>）+ USB 裝置路徑
+    # （與 Jetson Thor 收資料腳本 dual_machine/follower_lerobot_common.py 一致）
+    # Jetson Thor：left/right 在 hub 4.2 底下，side 掛在 root port 2（原 RealSense 孔）。
+    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台共用同一條 hub
+    # 上行鏈路時第三台會餓死（開得起來但 read() 全失敗）。side 改插 root port 2 後三台
+    # 分屬不同上行鏈路，實測可同時串流、零失敗幀，不需 uvcvideo quirks。
+    # → side 務必插在 root port 2，插回 4.x 的 hub 會重現餓死問題。
     CAM_KEYS = ["left_gripper", "right_gripper", "side"]
     SIDE_CAM_KEY = "side"
     USB_CAMERAS = {
-        "left_gripper":  "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.1:1.0-video-index0",
-        "right_gripper": "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.3:1.0-video-index0",
-        "side":          "/dev/v4l/by-path/pci-0000:00:14.0-usb-0:9.2:1.0-video-index0",
+        "left_gripper":  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.4.1:1.0-video-index0",
+        "right_gripper": "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.3:1.0-video-index0",
+        "side":          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.1:1.0-video-index0",
     }
     IMG_W, IMG_H, CAM_FPS = 640, 480, 30
-    # side 感光元件原生 1920x1080（16:9），要求 4:3 會被韌體裁掉左右視野，
-    # 故以原生解析度擷取後 letterbox 成 640x480（與收資料腳本一致）。
+    # side 以原生 1920x1080 擷取後 letterbox 成 640x480（與收資料腳本一致）。
+    # 務必用 1080p，不要用 720p：這顆相機的低解析度模式是感光元件的「中央裁切」而非
+    # 縮放——720p 只涵蓋 1080p 畫面的 67%x67%（實測模板比對相關度 0.997 @ (320,174)，
+    # 正好是中央裁切位置），視野會少掉三分之一。
+    # 1080p 三支同時串流可跑滿 ~30fps、零失敗幀（前提是 BUFFERSIZE 不能設 1，見下方）。
     CAPTURE_RESOLUTIONS = {
         "side": (1920, 1080),
     }
-    CONTROL_HZ = 30.0
+    # 必須等於收資料端 follower_lerobot_common.py 的 TARGET_FPS：action 是絕對關節位置，
+    # 兩邊不一致等於把學到的動作放快/放慢。
+    # 20 是刻意的選擇，不是相機限制（相機可跑滿 30fps）。
+    CONTROL_HZ = 20.0
 
 
 # =========================================================================
@@ -78,14 +90,18 @@ class USBCameras:
         self._lock = threading.Lock()
         self._run = True
         for key, dev in Cfg.USB_CAMERAS.items():
-            cap = cv2.VideoCapture(dev)
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)  # 與收資料腳本一致，避免選到 GStreamer 後端
             # 務必設 MJPG：三台 YUYV（尤其 side 1080p）會超出 USB 2.0 頻寬 → select() timeout
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             cap_w, cap_h = Cfg.CAPTURE_RESOLUTIONS.get(key, (Cfg.IMG_W, Cfg.IMG_H))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
             cap.set(cv2.CAP_PROP_FPS, Cfg.CAM_FPS)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            # 不可設 1：V4L2 佇列只有一個 buffer 時，本執行緒握著它處理的期間驅動程式
+            # 沒有空 buffer 可放下一張影格，那張就被丟掉 → 實得幀率剛好砍半
+            # （實測 side 1080p：BUFFERSIZE=1 → 14.9fps，=4 → 29.7fps）。
+            # 背景執行緒持續 drain，佇列不會積壓，所以加深 buffer 不會增加延遲。
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 4)
             if not cap.isOpened():
                 print(f"[cam] {key}: 開啟失敗 {dev}，略過")
                 cap.release()
@@ -121,6 +137,74 @@ class USBCameras:
                 c.release()
             except Exception:
                 pass
+
+
+# =========================================================================
+# 相機畫面監控視窗（部署時確認視野 / 左右對應 / 畫面有無卡死）
+# =========================================================================
+class CameraMonitor:
+    """tkinter 即時預覽 USBCameras 的畫面（三路併排、各縮半、標鏡頭名）。
+
+    用 tkinter 而非 cv2.imshow：docker/thor 容器內的 cv2 是 headless 版沒有 GUI，
+    tkinter + PIL 則與收資料 GUI 同一套、已驗證可用。
+    整個 tk 迴圈跑在獨立 daemon 執行緒，所有 GUI 呼叫都留在該執行緒內；
+    無 DISPLAY 時印警告後自動略過，不影響控制迴圈。
+    """
+
+    def __init__(self, cams, title="OpenArm 相機監控", fps=15.0):
+        self.cams = cams
+        self.title = title
+        self.period_ms = max(int(1000.0 / fps), 1)
+        self._run = True
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _loop(self):
+        try:
+            import tkinter as tk
+            from PIL import Image, ImageTk
+        except ImportError as e:
+            print(f"[monitor] 缺 tkinter/PIL，略過監控：{e!r}")
+            return
+        try:
+            root = tk.Tk()
+        except Exception as e:  # noqa: BLE001  無 DISPLAY（純 ssh 等）
+            print(f"[monitor] 開不了視窗（無 DISPLAY？），略過監控：{e!r}")
+            return
+        root.title(self.title)
+        labels, photos = {}, {}
+        for col, k in enumerate(self.cams.keys):
+            tk.Label(root, text=k).grid(row=0, column=col)
+            labels[k] = tk.Label(root)
+            labels[k].grid(row=1, column=col, padx=2, pady=2)
+        root.protocol("WM_DELETE_WINDOW", self.stop)  # 關視窗 = 停監控，客戶端照跑
+
+        def tick():
+            if not self._run:
+                root.destroy()
+                return
+            for k in self.cams.keys:
+                img = self.cams.get(k)  # RGB，PIL 直接吃
+                if img is not None:
+                    photos[k] = ImageTk.PhotoImage(
+                        Image.fromarray(img).resize((Cfg.IMG_W // 2, Cfg.IMG_H // 2)))
+                    labels[k].configure(image=photos[k])
+            root.after(self.period_ms, tick)
+
+        tick()
+        root.mainloop()
+        # tk 物件必須在本執行緒內回收：tick↔root 的參考循環若留給 interpreter
+        # shutdown 時的主執行緒 GC，會觸發 Tcl_AsyncDelete abort（exit 134）
+        photos.clear()
+        labels.clear()
+        del tick, root
+        import gc
+        gc.collect()
+
+    def stop(self):
+        self._run = False
+        if threading.current_thread() is not self._t:  # 從 WM_DELETE 回呼進來時不能 join 自己
+            self._t.join(timeout=2.0)
 
 
 # =========================================================================

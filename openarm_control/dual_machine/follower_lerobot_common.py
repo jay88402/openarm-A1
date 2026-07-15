@@ -23,10 +23,67 @@ import numpy as np
 
 
 # ==========================================
+# 任務資料集登記表
+# ==========================================
+# 一個任務一組：raw 落地目錄、LeRobot 資料集目錄、repo_id、語言指令。
+# 用環境變數 OPENARM_TASK 選擇，**沒有預設值**——不設就直接報錯。
+# （刻意不給預設：舊的 200 集全部帶著泛用的 "dual arm manipulation task"，
+#   就是因為換任務時沒人記得改那句字串。強迫每次明講收的是哪個任務。）
+#
+#     OPENARM_TASK=red_can python3 follower_data_collect_lerobot_gui.py --local
+#     OPENARM_TASK=red_can python3 convert_raw_to_lerobot.py
+#
+# ⚠ raw / dataset 路徑必須留在 docker 掛載點「底下」。容器裡 ~ = /root，而只有這兩個
+#   目錄掛到主機：
+#       /home/iclab/follower_raw_episodes    → /root/follower_raw_episodes
+#       /home/iclab/follower_lerobot_dataset → /root/follower_lerobot_dataset
+#   新任務一律開子目錄，別在 ~ 底下另開平行目錄——否則資料只存在容器內部的 overlay fs，
+#   容器一重建就整包消失。
+#   （raw/dataset 的掃描都是非遞迴 glob("ep_*")，子目錄不會被誤掃到。）
+
+TASKS = {
+    "yarn": {
+        "raw":         "~/follower_raw_episodes/yarn",
+        "dataset":     "~/follower_lerobot_dataset/yarn",
+        "repo_id":     "openarm/follower_yarn_ball",
+        "instruction": "pick up the yarn ball and place it in the box",
+    },
+    "red_can": {
+        "raw":         "~/follower_raw_episodes/red_can",
+        "dataset":     "~/follower_lerobot_dataset/red_can",
+        "repo_id":     "openarm/follower_red_can",
+        "instruction": "pick up the red can and place it in the box",
+    },
+    # 舊的 200 集 / 11GB，raw 仍在頂層、尚未轉檔。要轉那批就用這個：
+    #     OPENARM_TASK=legacy_dual python3 convert_raw_to_lerobot.py
+    "legacy_dual": {
+        "raw":         "~/follower_raw_episodes",
+        "dataset":     "~/follower_lerobot_dataset",
+        "repo_id":     "openarm/follower_dual",
+        "instruction": "dual arm manipulation task",
+    },
+}
+
+_ACTIVE_TASK = os.environ.get("OPENARM_TASK")
+if _ACTIVE_TASK not in TASKS:
+    _got = f"收到 OPENARM_TASK={_ACTIVE_TASK!r}，不在登記表裡" if _ACTIVE_TASK else "未設定 OPENARM_TASK"
+    raise SystemExit(
+        f"\n✗ {_got}\n"
+        f"  可用任務：{', '.join(TASKS)}\n"
+        f"  例如：OPENARM_TASK=red_can python3 follower_data_collect_lerobot_gui.py --local\n"
+        f"  新增任務請直接在 follower_lerobot_common.py 的 TASKS 裡加一筆。\n"
+    )
+_T = TASKS[_ACTIVE_TASK]
+
+
+# ==========================================
 # 配置參數（筆電/桌機共用）
 # ==========================================
 
 class Config:
+    # 目前作用中的任務（由 OPENARM_TASK 選定）
+    ACTIVE_TASK = _ACTIVE_TASK
+
     # 關節配置（Follower 雙臂）
     LEFT_JOINT_NAMES = [
         "follower_left_joint1", "follower_left_joint2", "follower_left_joint3", "follower_left_joint4",
@@ -77,34 +134,45 @@ class Config:
     #   - 填 None          ：自動指派「下一台尚未被用到的」可用裝置。
     #   - 對應不到裝置    ：該路自動停用，資料集就不含這台（不會報錯）。
     # 不知道索引？啟動時 log 會印出偵測到的裝置清單，照著填即可。
-    # Jetson Thor：left/side 在 hub 4.1，right 直插 2.2 埠。
-    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台擠同一顆
-    # hub 必爆（dmesg: Not enough bandwidth）——第三台務必走別的實體埠。
-    # left/side 對應是按埠號猜的——GUI 預覽遮鏡頭確認，不對就對調 key。
+    # Jetson Thor：left/right 在 hub 4.2 底下，side 掛在 root port 2（原 RealSense 孔）。
+    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台共用同一條 hub
+    # 上行鏈路時第三台會餓死（開得起來但 read() 全失敗）。side 改插 root port 2 後三台
+    # 分屬不同上行鏈路，實測可同時串流、零失敗幀，不需 uvcvideo quirks。
+    # → side 務必插在 root port 2，插回 4.x 的 hub 會重現餓死問題。
+    # left/right 以畫面中的紅色急停鈕辨識（看得到急停鈕的是 left）。
     USB_CAMERAS = {
-        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.1:1.0-video-index0",
-        SIDE_CAM_KEY:          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.2:1.0-video-index0",
-        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.2:1.0-video-index0",
+        LEFT_GRIPPER_CAM_KEY:  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.4.1:1.0-video-index0",
+        SIDE_CAM_KEY:          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.1:1.0-video-index0",
+        RIGHT_GRIPPER_CAM_KEY: "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.3:1.0-video-index0",
     }
 
     # 錄製設定
-    TARGET_FPS = 30
+    # 20 是刻意的選擇，不是相機限制：三支相機（side 1080p 全幅）實測可跑滿 30fps，
+    # 但這個準靜態的抓放任務用 20fps 已足夠（DROID 15Hz、Bridge 5Hz），
+    # 換得較小的資料量與較長的 action chunk 實際秒數（推論更寬裕）。
+    # → 部署端 openarm_smolvla_deploy/openarm_io.py 的 CONTROL_HZ 必須同為 20。
+    TARGET_FPS = 20
     IMAGE_WIDTH = 640
     IMAGE_HEIGHT = 480
 
     # 相機擷取解析度（key→(w, h)，未列出的用 IMAGE_WIDTH x IMAGE_HEIGHT）。
-    # side 相機感光元件原生 1920x1080（16:9），直接要 4:3 會被韌體裁掉左右視野，
-    # 故以原生解析度擷取，再等比縮小＋上下補黑邊（letterbox）成 640x480。
+    # side 相機感光元件原生 16:9，直接要 4:3 會被韌體裁掉左右視野，故以 16:9 擷取，
+    # 再等比縮小＋上下補黑邊（letterbox）成 640x480。
+    # 務必用 1920x1080，不要用 1280x720：這顆相機的低解析度模式是感光元件的「中央裁切」
+    # 而非縮放——720p 只涵蓋 1080p 畫面的 67%x67%（實測模板比對相關度 0.997 @ (320,174)，
+    # 正好是中央裁切位置），視野會少掉三分之一。
+    # 1080p 三支同時可跑滿 ~30fps、零失敗幀（前提是 BUFFERSIZE 不能設 1）。
     CAPTURE_RESOLUTIONS = {
         SIDE_CAM_KEY: (1920, 1080),
     }
 
+    # 以下四項由 TASKS[OPENARM_TASK] 決定，不要在這裡硬編——換任務請改上面的登記表。
     # 單機模式（GUI --local）：raw episodes 落地目錄；convert_raw_to_lerobot.py 從這裡讀
-    RAW_EPISODES_DIR = os.path.expanduser("~/follower_raw_episodes")
+    RAW_EPISODES_DIR = os.path.expanduser(_T["raw"])
 
     # LeRobot 資料集
-    DATASET_DIR = os.path.expanduser("~/follower_lerobot_dataset")
-    REPO_ID = "openarm/follower_dual"
+    DATASET_DIR = os.path.expanduser(_T["dataset"])
+    REPO_ID = _T["repo_id"]
     ROBOT_TYPE = "openarm_dual"
 
     # === 桌機影像編碼器（GPU 硬編）==============================================
@@ -116,8 +184,8 @@ class Config:
     # 注意：av1_nvenc 這台 GPU 有、但 lerobot 0.4.4 不接受（要升 0.5.x），故未列。
     VIDEO_CODEC = "hevc_nvenc"
 
-    # 預設任務
-    DEFAULT_TASK = "dual arm manipulation task"
+    # 寫進資料集的語言指令（VLA 就是靠這句 condition），同樣來自登記表
+    DEFAULT_TASK = _T["instruction"]
 
     # === 雙機收集：桌機 writer service 的預設位址（host:port）====================
     # 筆電端連這台桌機；可用 --server 覆寫。桌機端 bind 用 --bind（預設 0.0.0.0:此port）。
