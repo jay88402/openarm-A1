@@ -40,25 +40,31 @@ class Cfg:
 
     # 相機鍵（= 資料集 observation.images.<key>）+ USB 裝置路徑
     # （與 Jetson Thor 收資料腳本 dual_machine/follower_lerobot_common.py 一致）
-    # Jetson Thor：left 在 hub 4.2.4，right 在 4.2.3，side 在 hub 4.1。
-    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台共用同一條
-    # 上行鏈路時第三台必餓死（開得起來但 read() 全失敗）。三台全掛在 hub Dev 003
-    # 底下，靠換孔位解不掉——需 uvcvideo quirks=128（FIX_BANDWIDTH），見
-    # /etc/modprobe.d/uvcvideo.conf。
+    # Jetson Thor：left/right 在 hub 4.2 底下，side 掛在 root port 2（原 RealSense 孔）。
+    # 這款相機（0c45:6368）韌體不管解析度都預約最大 USB 頻寬檔位，三台共用同一條 hub
+    # 上行鏈路時第三台會餓死（開得起來但 read() 全失敗）。side 改插 root port 2 後三台
+    # 分屬不同上行鏈路，實測可同時串流、零失敗幀，不需 uvcvideo quirks。
+    # → side 務必插在 root port 2，插回 4.x 的 hub 會重現餓死問題。
     CAM_KEYS = ["left_gripper", "right_gripper", "side"]
     SIDE_CAM_KEY = "side"
     USB_CAMERAS = {
         "left_gripper":  "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.4.1:1.0-video-index0",
         "right_gripper": "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.2.3:1.0-video-index0",
-        "side":          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:4.1.2:1.0-video-index0",
+        "side":          "/dev/v4l/by-path/platform-a80aa10000.usb-usb-0:2.1:1.0-video-index0",
     }
     IMG_W, IMG_H, CAM_FPS = 640, 480, 30
-    # side 感光元件原生 1920x1080（16:9），要求 4:3 會被韌體裁掉左右視野，
-    # 故以原生解析度擷取後 letterbox 成 640x480（與收資料腳本一致）。
+    # side 以原生 1920x1080 擷取後 letterbox 成 640x480（與收資料腳本一致）。
+    # 務必用 1080p，不要用 720p：這顆相機的低解析度模式是感光元件的「中央裁切」而非
+    # 縮放——720p 只涵蓋 1080p 畫面的 67%x67%（實測模板比對相關度 0.997 @ (320,174)，
+    # 正好是中央裁切位置），視野會少掉三分之一。
+    # 1080p 三支同時串流可跑滿 ~30fps、零失敗幀（前提是 BUFFERSIZE 不能設 1，見下方）。
     CAPTURE_RESOLUTIONS = {
         "side": (1920, 1080),
     }
-    CONTROL_HZ = 30.0
+    # 必須等於收資料端 follower_lerobot_common.py 的 TARGET_FPS：action 是絕對關節位置，
+    # 兩邊不一致等於把學到的動作放快/放慢。
+    # 20 是刻意的選擇，不是相機限制（相機可跑滿 30fps）。
+    CONTROL_HZ = 20.0
 
 
 # =========================================================================
@@ -91,7 +97,11 @@ class USBCameras:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
             cap.set(cv2.CAP_PROP_FPS, Cfg.CAM_FPS)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            # 不可設 1：V4L2 佇列只有一個 buffer 時，本執行緒握著它處理的期間驅動程式
+            # 沒有空 buffer 可放下一張影格，那張就被丟掉 → 實得幀率剛好砍半
+            # （實測 side 1080p：BUFFERSIZE=1 → 14.9fps，=4 → 29.7fps）。
+            # 背景執行緒持續 drain，佇列不會積壓，所以加深 buffer 不會增加延遲。
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 4)
             if not cap.isOpened():
                 print(f"[cam] {key}: 開啟失敗 {dev}，略過")
                 cap.release()

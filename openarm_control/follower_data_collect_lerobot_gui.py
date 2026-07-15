@@ -155,13 +155,16 @@ class Config:
     }
 
     # 錄製設定
-    TARGET_FPS = 30
+    # 20：與 dual_machine/follower_lerobot_common.py 及部署端 CONTROL_HZ 對齊
+    # （資料集頻率必須等於部署控制頻率，否則學到的動作會被放快/放慢）。
+    TARGET_FPS = 20
     IMAGE_WIDTH = 640
     IMAGE_HEIGHT = 480
 
     # 相機擷取解析度（key→(w, h)，未列出的用 IMAGE_WIDTH x IMAGE_HEIGHT）。
     # side 相機感光元件原生 1920x1080（16:9），直接要 4:3 會被韌體裁掉左右視野，
     # 故以原生解析度擷取，再等比縮小＋上下補黑邊（letterbox）成 640x480。
+    # 不要改 720p：低解析度模式是感光元件的「中央裁切」而非縮放，視野會少掉三分之一。
     CAPTURE_RESOLUTIONS = {
         SIDE_CAM_KEY: (1920, 1080),
     }
@@ -245,7 +248,11 @@ class USBCameraManager:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
         cap.set(cv2.CAP_PROP_FPS, self.fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # 不可設 1：V4L2 佇列只有一個 buffer 時，本執行緒握著它處理的期間驅動程式沒有
+        # 空 buffer 可放下一張影格，那張就被丟掉 → 實得幀率剛好砍半
+        # （實測 side 1080p：BUFFERSIZE=1 → 14.9fps，=4 → 29.7fps）。
+        # 背景執行緒持續 drain，佇列不會積壓，所以加深 buffer 不會增加延遲。
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 4)
         self._caps[key] = cap
         self._active_keys.append(key)
         t = threading.Thread(target=self._poll_loop, args=(key, cap), daemon=True)

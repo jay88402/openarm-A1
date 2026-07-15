@@ -123,7 +123,11 @@ class USBCameraManager:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
         cap.set(cv2.CAP_PROP_FPS, self.fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # 不可設 1：V4L2 佇列只有一個 buffer 時，本執行緒握著它處理的期間驅動程式沒有
+        # 空 buffer 可放下一張影格，那張就被丟掉 → 實得幀率剛好砍半
+        # （實測 side 1080p：BUFFERSIZE=1 → 14.9fps，=4 → 29.7fps）。
+        # 背景執行緒持續 drain，佇列不會積壓，所以加深 buffer 不會增加延遲。
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 4)
         self._caps[key] = cap
         self._active_keys.append(key)
         t = threading.Thread(target=self._poll_loop, args=(key, cap), daemon=True)
@@ -1231,6 +1235,11 @@ def main():
     print("=" * 70)
     print("  Follower Data Recorder - Dual Arm（筆電端 / 只管收資料）")
     print("=" * 70)
+    print()
+    print(f"任務：{Config.ACTIVE_TASK}   (OPENARM_TASK)")
+    print(f"  語言指令：{Config.DEFAULT_TASK!r}")
+    print(f"  raw 落地：{Config.RAW_EPISODES_DIR}")
+    print(f"  repo_id ：{Config.REPO_ID}")
     print()
     print("action 來源（leader 原始角度）：")
     print(f"  arm J1-J7:   {Config.LEADER_COMMAND_TOPIC}  (openarm_left/right_joint1-7)")
