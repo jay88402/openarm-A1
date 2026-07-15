@@ -1,3 +1,29 @@
+## 最短啟動指令（docker 啟動後）
+
+以下皆假設已 `cd docker/thor`（手臂機）或 `cd docker/train`（訓練機）。
+`./run.sh <指令>` 每叫一次就是容器內一個終端。
+
+### 遙操作（thor 容器，3 個終端）
+
+```bash
+./run.sh python3 openarm_control/leader_dual_arm_ros2_publisher.py        # leader 讀取發布
+./run.sh python3 openarm_control/dual_arm_leader_follower_bridge_fixed.py # bridge（自帶 CAN bringup）
+./run.sh python3 openarm_control/follower_gripper_node.py                 # 夾爪
+```
+
+### 收資料（thor 容器，遙操作跑著，再開一個終端）
+
+收資料是**任務導向**的：`OPENARM_TASK` 從 `follower_lerobot_common.py` 的 `TASKS`
+登記表選任務（決定 raw/資料集路徑、repo_id、語言指令），**沒設就直接拒跑**。
+新任務先在登記表加一筆。注意要用 `env` 前綴——`run.sh` 不轉發主機環境變數：
+
+```bash
+./run.sh env OPENARM_TASK=red_can \
+  python3 openarm_control/dual_machine/follower_data_collect_lerobot_gui.py --local
+```
+**env OPENARM_TASK=red_can 可換為 greenpepper,yarn,banana或是去follower_lerobot_common新增任務**
+
+
 # OpenArm 雙臂 VLA — 遙操作、資料蒐集與 VLA 部署（SmolVLA / pi0.5）
 
 在 [OpenArm](https://github.com/enactic/openarm)（Enactic 開源雙臂機械臂）上，以 leader-follower 遙操作蒐集
