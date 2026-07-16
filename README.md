@@ -150,7 +150,7 @@ pi0.5 LoRA 訓練指令見 [`docker/train/README.md`](docker/train/README.md)。
 ```bash
 # 終端 1：推論 server（ckpt 放主機 <repo>/checkpoints/，容器內見 /root/checkpoints）
 ./run.sh bash
-./openarm_smolvla_deploy/start_inference_server.sh /root/checkpoints/<ckpt>/pretrained_model
+./openarm_smolvla_deploy/start_inference_server.sh ./checkpoints/20000/pretrained_model
 
 # 終端 2：client（遙操作的 bridge + 夾爪節點要跑著；leader 發布器「不要」跑）
 ./run.sh python3 openarm_smolvla_deploy/openarm_zmq_ros2_client.py \
@@ -165,6 +165,31 @@ pi0.5 LoRA 訓練指令見 [`docker/train/README.md`](docker/train/README.md)。
 - 跨機（GPU 機跑 server、手臂機跑 client）：server 改在 GPU 機 `conda activate lerobot` 起，
   client `--server <GPU機IP>:5555`，防火牆放行 5555。完整流程與故障排除見
   [部署指南](openarm_smolvla_deploy/部署指南.md)。
+
+#### pick/place 分段互動版（搭配拆段 ckpt）
+
+`openarm_smolvla_pickplace_client.py` — 任務不再是啟動參數而是選單選項，夾取完成後
+**hold 住等使用者決定何時放置**，放完自動回選單。server 端同一支不用改。
+
+```bash
+# 終端 2 換成這支（其餘同上；--task / --right-only 都不用給）
+./run.sh python3 openarm_smolvla_deploy/openarm_smolvla_pickplace_client.py \
+  --server 127.0.0.1:5555
+```
+
+流程：`選單 →(選任務) PICK →(自動偵測夾取完成) HOLD →(按 p) PLACE →(放完) 選單`；
+HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 可手動強制 HOLD。
+語言指令直接讀 `follower_lerobot_common.py` 的 `TASKS`（pick/place 兩句），部署字串
+不可能與資料集漂移。階段完成判定（閾值由 250 組 pick/place episode 量出來、逐格重播
+驗證，細節見檔頭）：
+
+- **夾取完成** = 夾爪夾住物件 + **j4** 抬升 ≥ 0.4 rad → 進 HOLD。
+- **放置完成** = 夾爪張開放掉物件 **+ 手臂收回接近打直的 home**（七關節距 0 的 L2 ≤ 0.5）。
+  只看夾爪會在 episode 的 63~76% 就結束、把回正動作剪斷，手臂僵在箱子上方。
+
+⚠️ **夾爪號誌反直覺**：`0 rad = 全合、-1.047 rad = 全開`（越負越開，見
+`follower_gripper_node.py` 的 `RIGHT_GRIPPER_RANGE_DEG = (0, -60)`）。夾著物件時停在
+-0.16 ~ -0.43（物件擋住合不攏），空夾/靜止才是 0.00 ~ -0.06。
 
 ### 部署 pi0.5
 
