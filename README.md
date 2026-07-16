@@ -52,8 +52,10 @@ Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機 ×3
         │  收資料 GUI（raw episodes）→ convert_raw_to_lerobot.py
         ▼
 LeRobot 資料集
-  主線：右臂-only 8 維（openarm_3task_right，相機 right_gripper + side，fps 20）
-  舊線：雙臂 16 維（相機 ×3）
+  主線：右臂-only 8 維、pick/place 兩段式 6 task
+        （openarm_3task_right_2phase，1096 集 = 舊集拆分 596 + 0715 新收 500，
+          相機 right_gripper + side，fps 20）
+  舊線：一段式 3 task（openarm_3task_right）、雙臂 16 維（相機 ×3）
         │  docker/train（lerobot-train）或 Colab
         ▼
 VLA checkpoint（SmolVLA / pi0.5）
@@ -72,7 +74,7 @@ VLA checkpoint（SmolVLA / pi0.5）
 | [`openarm_pi05_openpi_deploy/`](openarm_pi05_openpi_deploy/) | pi0.5（**openpi 官方架構**）訓練與部署：websocket server/client，LoRA 免 merge |
 | [`docker/thor/`](docker/thor/) | **手臂機容器**（Jetson Thor，arm64）：ROS2 + 相機 + CAN，錄資料與部署都在裡面跑 |
 | [`docker/train/`](docker/train/) | **訓練容器**（x86_64 + NVIDIA GPU）：lerobot + peft，無 ROS（[README](docker/train/README.md)） |
-| [`scripts/`](scripts/) | `eval_openloop_smolvla.py`（開環評估，維度自適應）、`fix_static_arm_dims.py`（舊 16 維資料集左臂修補） |
+| [`scripts/`](scripts/) | `merge_datasets.py`（合併多個資料集，本地/Hub 混用）、`split_pickplace.py`（一段式資料集實體拆成 pick/place 兩段）、`eval_openloop_smolvla.py`（開環評估，維度自適應）、`fix_static_arm_dims.py`（舊 16 維資料集左臂修補） |
 | [`docs/`](docs/) | [VLA 專案交接文件](docs/openarm_vla_project_handoff.md)、[進度記錄](docs/PROGRESS.md)、[A100 提速筆記](docs/smolvla_A100_提速.md) |
 | [`notebooks/`](notebooks/) | Colab 訓練 notebook（smolvla / pi0.5 openpi） |
 
@@ -126,6 +128,24 @@ VLA checkpoint（SmolVLA / pi0.5）
   python3 openarm_control/dual_machine/convert_raw_to_lerobot.py --right-only
 ```
 
+### 資料集合併／拆分（GPU 機主機側，lerobot 0.5.2 env）
+
+```bash
+PY=~/miniconda3/envs/lerobot/bin/python
+
+# 合併多個資料集（來源可為本地路徑或 HF Hub repo id 混用；先 --report-only 看相容性）
+$PY scripts/merge_datasets.py <本地路徑或user/repo> <...> \
+  --repo-id freshpapaa/<輸出名> --out ~/follower_lerobot_dataset/<輸出名> [--push]
+
+# 一段式抓放資料集 → 實體拆成 pick/place 兩段（切點語義從 0715 資料集校準）
+$PY scripts/split_pickplace.py --src <一段式資料集根> --dst <輸出根>
+```
+
+- 合併要求 fps / robot_type / features **完全一致**，含影片編碼——舊 hevc 資料集要先
+  轉 av1（`ffmpeg -c:v libsvtav1 -preset 12 -crf 30 -g 2`，參數對齊新收資料）才能合。
+- 拆分只動 metadata＋parquet（影片 hardlink 零重編碼），異常集（失敗示範）自動剔除。
+- 主線資料集 `openarm_3task_right_2phase` 就是：舊 3task 轉 av1 → 拆分 → 與 0715 三任務合併。
+
 ### 訓練 SmolVLA（train 容器，x86 GPU 機）
 
 ```bash
@@ -133,11 +153,11 @@ cd docker/train
 WORK_DIR=$HOME ./run.sh lerobot-train \
   --policy.type=smolvla \
   --policy.pretrained_path=lerobot/smolvla_base \
-  --dataset.repo_id=openarm/openarm_3task_right \
-  --dataset.root=/workspace/follower_lerobot_dataset/openarm_3task_right \
+  --dataset.repo_id=freshpapaa/openarm_3task_right_2phase \
+  --dataset.root=/workspace/follower_lerobot_dataset/openarm_3task_right_2phase \
   --batch_size=32 --num_workers=8 --steps=20000 --save_freq=2000 \
-  --output_dir=/workspace/openarm/content/smolvla_output_3task_right \
-  --job_name=smolvla_3task_right \
+  --output_dir=/workspace/openarm/content/smolvla_output_3task_right_2phase \
+  --job_name=smolvla_3task_right_2phase \
   --policy.device=cuda --policy.push_to_hub=false --wandb.enable=false
 ```
 
@@ -211,8 +231,13 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 可手動強制 
   ⚠️ 不要用 bridge 的 `/follower_*_command`（含馬達 scale 的內部編碼值）當 action。
 - **fps = 20**（`CONTROL_HZ` = 收資料 `TARGET_FPS`，兩邊必須一致——action 是絕對關節角，
   不一致等於把動作放快/放慢）。
-- task 字串部署時要與資料集**一字不差**：
-  `pick up the {green pepper|red can|yarn ball} and place it in the box`。
+- task 字串部署時要與資料集**一字不差**。兩段式主線（2phase / 0715 系列 ckpt）：
+  `pick up the {green pepper|red can|yarn ball}` ／ `place the {...} in the box`；
+  一段式舊 ckpt：`pick up the {...} and place it in the box`。兩種措辭**不可混用**
+  （模型沒看過的措辭 MAE 惡化 5–15 倍，開環實測）。
+- 兩段式的相位語義：pick 集結尾含 ~1–2s 持物搬運（所以 pick prompt 下抓完會**繼續朝籃子
+  移動後懸停**，屬正常）；開夾 100% 受 prompt 閘控（prompt-swap 開環驗證 0/30 誤開），
+  放置時機由部署端切 place prompt 決定（`openarm_smolvla_pickplace_client.py` 的 HOLD 機制）。
 
 ## 相機設定重點
 
@@ -226,6 +251,8 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 可手動強制 
 | 症狀 | 去哪看 |
 |---|---|
 | 16 維舊資料集：左臂靜止 → MEAN_STD 正規化炸右臂 | `scripts/fix_static_arm_dims.py`、`openarm_smolvla_deploy/norm_guard.py`（8 維主線已根治） |
+| 合併資料集被拒：features 不一致（影片 codec hevc vs av1） | 舊集先轉 av1 再合，見「資料集合併／拆分」一節 |
+| pick prompt 下抓完繼續往籃子移動 | 正常：pick 訓練資料尾巴含搬運段；不會誤開夾（見「資料語義」） |
 | ckpt 載入 `pretrained_revision not valid` | 訓練/推論 lerobot 版本落差，[部署指南 §5](openarm_smolvla_deploy/部署指南.md) |
 | pi0.5 lerobot processor `KeyError` | 版本反覆改名，改走 openpi：`openarm_pi05_openpi_deploy/` |
 | 更多設計決策 | [`docs/openarm_vla_project_handoff.md`](docs/openarm_vla_project_handoff.md) |
