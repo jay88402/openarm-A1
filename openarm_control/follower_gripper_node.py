@@ -48,7 +48,7 @@ GRIPPER_CURRENT_LIMIT = 1193  # XL430-W250-T 硬體最大值，等效於取消�
 
 # 電流過載保護門檻（raw int16 單位，XL430 約 1 mA/unit）
 # 觸發後完全停止電流檢查，僅依 leader 位置判斷何時解除
-GRIPPER_OVERCURRENT_THRESHOLD = 500 # 觸發凍結
+GRIPPER_OVERCURRENT_THRESHOLD = 1000 # 觸發凍結
 
 # 連線健康度 / 自動重連
 GRIPPER_OFFLINE_AFTER_FAILS  = 5    # 連續 N 次串列無回應即判定該顆離線（50Hz → 約 0.1s）
