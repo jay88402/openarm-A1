@@ -18,7 +18,7 @@ LeRobot 資料集
         │  docker/train（lerobot-train）或 Colab
         ▼
 VLA checkpoint（SmolVLA / pi0.5）
-        │  policy server（GPU，無 ROS）× ROS2 client（手臂機），ZMQ 或 openpi websocket
+        │  policy server（GPU，無 ROS）× ROS2 client（手臂機），ZMQ
         ▼
 實機推論（RTC chunk-blending @20Hz）
 ```
@@ -31,18 +31,17 @@ VLA checkpoint（SmolVLA / pi0.5）
 
 | 路徑 | 內容 |
 |---|---|
-| [`ros2_ws/src/openarm_teleop/`](ros2_ws/src/openarm_teleop/) | **ROS2 套件**：leader 發布器、leader→follower CAN bridge、夾爪節點、馬達監看（[README](ros2_ws/src/openarm_teleop/README.md)） |
-| [`ros2_ws/src/openarm_data/`](ros2_ws/src/openarm_data/) | **ROS2 套件**：收資料 GUI（單機／雙機／pick-place 拆段）、任務登記表 `TASKS`、raw→LeRobot 轉檔（[HOWTO](ros2_ws/src/openarm_data/HOWTO_雙機收資料.md)） |
-| [`ros2_ws/src/openarm_deploy/`](ros2_ws/src/openarm_deploy/) | **ROS2 套件**：部署端 client（SmolVLA / pi0.5 / openpi 三種傳輸層），共用 `arm_io.py`（[smolvla 指南](ros2_ws/src/openarm_deploy/部署指南_smolvla.md)／[pi05 指南](ros2_ws/src/openarm_deploy/部署指南_pi05.md)） |
+| [`ros2_ws/src/openarm_teleop/`](ros2_ws/src/openarm_teleop/) | **ROS2 套件**：leader 發布器、leader→follower CAN bridge、夾爪節點、馬達監看、U2D2 udev 設定、夾爪零點校正 |
+| [`ros2_ws/src/openarm_data/`](ros2_ws/src/openarm_data/) | **ROS2 套件**：收資料 GUI（單機／雙機／pick-place 拆段）、任務登記表 `TASKS`、raw→LeRobot 轉檔 |
+| [`ros2_ws/src/openarm_deploy/`](ros2_ws/src/openarm_deploy/) | **ROS2 套件**：部署端 ZMQ client（SmolVLA 與 pi0.5 共用），共用 `arm_io.py` |
 | [`ros2_ws/src/openarm_bringup/`](ros2_ws/src/openarm_bringup/) | **ROS2 套件**：launch 檔集中地（`teleop.launch.py`、`deploy_smolvla.launch.py`），本身無節點 |
-| [`servers/`](servers/) | policy server（跑 GPU 機，**無 ROS**）：[`smolvla/`](servers/smolvla/)（ZMQ 5555 + norm_guard）、[`pi05/`](servers/pi05/)（ZMQ 5556 + LoRA merge）、[`openpi/`](servers/openpi/)（websocket 8000） |
-| [`scripts/`](scripts/) | 離線資料工具：`merge_datasets.py`（合併資料集）、`split_pickplace.py`（一段式→兩段式）、`eval_openloop_smolvla.py`（開環評估）、`fix_static_arm_dims.py`（舊 16 維左臂修補） |
-| [`training/`](training/) | 訓練啟動腳本（`train_smolvla.sh`）；主要訓練指令見下方與 `docker/train/README.md` |
+| [`servers/`](servers/) | policy server（跑 GPU 機，**無 ROS**）：[`smolvla/`](servers/smolvla/)（ZMQ 5555 + norm_guard）、[`pi05/`](servers/pi05/)（ZMQ 5556 + LoRA merge + 開環評估） |
+| [`scripts/`](scripts/) | 離線資料工具：`merge_datasets.py`（合併資料集）、`split_pickplace.py`（一段式→兩段式）、`eval_openloop_smolvla.py`（開環評估）、`fix_static_arm_dims.py`（舊 16 維左臂修補）、`patch_dataset_stats.py`（分位距塌縮修補） |
+| [`training/`](training/) | 訓練啟動腳本（`train_smolvla.sh`）；完整訓練指令見下方「訓練 SmolVLA」 |
 | [`docker/thor/`](docker/thor/) | **手臂機容器**（Jetson Thor，arm64）：ROS2 + 相機 + CAN + colcon |
-| [`docker/train/`](docker/train/) | **訓練容器**（x86_64 + NVIDIA GPU）：lerobot + peft，無 ROS（[README](docker/train/README.md)） |
-| [`docs/`](docs/) | [VLA 專案交接文件](docs/openarm_vla_project_handoff.md)、[進度記錄](docs/PROGRESS.md)、[A100 提速筆記](docs/smolvla_A100_提速.md) |
-| [`notebooks/`](notebooks/) | Colab 訓練 notebook（smolvla / pi0.5 openpi） |
-| [`logs/`](logs/) · [`legacy/`](legacy/) | 訓練 log 存檔／已被取代但保留的舊腳本 |
+| [`docker/train/`](docker/train/) | **訓練容器**（x86_64 + NVIDIA GPU）：lerobot + peft，無 ROS |
+| [`docs/`](docs/) | 內部知識庫（非使用者入口）：[專案交接](docs/openarm_vla_project_handoff.md)、[進度記錄](docs/PROGRESS.md)、[A100 提速](docs/smolvla_A100_提速.md)、[靜止關節正規化問題](docs/資料集靜止關節正規化問題.md) |
+| [`notebooks/`](notebooks/) | Colab 訓練 notebook（smolvla / pi0.5 LoRA） |
 
 模型 checkpoint 與資料集不進 repo（見 `.gitignore`）。
 
@@ -128,6 +127,22 @@ source install/setup.bash        # 新開的終端由 .bashrc 自動 source，�
 ./run.sh env OPENARM_TASK=red_can ros2 run openarm_data convert_raw_to_lerobot --right-only
 ```
 
+#### 雙機收資料（手臂機算力不夠時的備選）
+
+主線是上面的單機 `--local`（零編碼零網路）。若手臂機吃不消，可讓 GUI 把 episode 以 JPEG
+壓縮經 ZMQ 送到桌機，由桌機 GPU（NVENC）編碼寫入資料集。桌機端**不需要 ROS**，用
+`ros2_ws/src/openarm_data/requirements-lerobot310.txt` 建 conda env 即可：
+
+```bash
+# 桌機（writer service，port 5556）
+./ros2_ws/src/openarm_data/start_writer_server.sh
+
+# 手臂機（GUI 改指向桌機）
+./run.sh env OPENARM_TASK=red_can ros2 run openarm_data collect_gui --server <桌機IP>:5556
+```
+
+兩種模式的相機處理與資料語義完全一致，產出的資料集等價。
+
 ### 資料集合併／拆分（GPU 機主機側，lerobot 0.5.2 env）
 
 這兩支是離線資料工具，不需要 ROS，直接用 python 跑：
@@ -163,9 +178,10 @@ WORK_DIR=$HOME ./run.sh lerobot-train \
   --policy.device=cuda --policy.push_to_hub=false --wandb.enable=false
 ```
 
-（`WORK_DIR=$HOME` 把家目錄掛成 `/workspace`，容器內才看得到 `~/follower_lerobot_dataset`。
+（`WORK_DIR=$HOME` 把家目錄掛成 `/workspace`，容器內才看得到 `~/follower_lerobot_dataset`。）
 
-pi0.5 LoRA 訓練指令見 [`docker/train/README.md`](docker/train/README.md)。）
+pi0.5 LoRA 訓練走 Colab：[`notebooks/pi05_lora_finetune_colab_v2.ipynb`](notebooks/pi05_lora_finetune_colab_v2.ipynb)
+（含 Step 4 的 LoRA merge，邏輯同 `servers/pi05/merge_lora.py`）。
 
 ### 部署 SmolVLA（thor 容器單機，2 個終端）
 
@@ -196,8 +212,7 @@ launch 參數：`server:=` `task:=` `execute:=`（預設 false，只推論不送
   state/action 只走右臂、相機只開 right_gripper + side、左臂鎖啟動姿勢。16 維舊 ckpt
   拿掉此旗標即可，旗標與 ckpt 對不上時 client 會直接報錯。
 - 跨機（GPU 機跑 server、手臂機跑 client）：server 改在 GPU 機 `conda activate lerobot` 起，
-  client `server:=<GPU機IP>:5555`，防火牆放行 5555。完整流程與故障排除見
-  [部署指南](ros2_ws/src/openarm_deploy/部署指南_smolvla.md)。
+  client `server:=<GPU機IP>:5555`，防火牆放行 5555。故障排除見文末踩雷索引。
 
 #### pick/place 分段互動版（搭配拆段 ckpt）
 
@@ -223,18 +238,39 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 可手動強制 
 `openarm_teleop/gripper_node.py` 的 `RIGHT_GRIPPER_RANGE_DEG = (0, -60)`）。夾著物件時停在
 -0.16 ~ -0.43（物件擋住合不攏），空夾/靜止才是 0.00 ~ -0.06。
 
-### 部署 pi0.5
+### 部署 pi0.5（lerobot 版，ZMQ port 5556）
 
-- **lerobot 版**（ZMQ，port 5556，LoRA 需先 merge）：
-  ```bash
-  ./run.sh bash
-  ./servers/pi05/start_inference_server.sh /root/checkpoints/pi05/pretrained_model
-  ./run.sh ros2 run openarm_deploy smolvla_client --server 127.0.0.1:5556 --task "..."
-  ```
-  詳見 [`部署指南_pi05.md`](ros2_ws/src/openarm_deploy/部署指南_pi05.md)。
-- **openpi 版**（websocket，port 8000，LoRA 免 merge）：server 見
-  [`servers/openpi/README.md`](servers/openpi/README.md)，client 是
-  `ros2 run openarm_deploy pi05_openpi_client`。
+client 就是 smolvla 那支，只是換 port。**三個前提，不照做一定失敗**：
+
+1. **LoRA 一定要先 merge** —— 部署容器沒裝 peft，只認 merge 過的一般 checkpoint。
+2. **lerobot 版本兩邊要一致** —— 訓練與部署都用 git main commit **`192a0b92`**（唯一含
+   `relative_actions_processor` 註冊名；release ≤0.5.1 叫 `delta_`，載 checkpoint 會 `KeyError`）。
+   `docker/thor/Dockerfile` 已釘這個 ref，build 尾端會自檢，過了才代表版本對。
+3. **paligemma 是 gated** —— server 起動要 tokenize `google/paligemma-3b-pt-224`，
+   容器需 `HF_TOKEN` + 已接受授權，否則 401。
+
+merge 兩種做法擇一：
+
+```bash
+# A. 訓練端 merge，上傳整包 merged 模型（~7GB）到 HF；部署端直接下載
+python3 servers/pi05/merge_lora.py --ckpt <訓練輸出>/pretrained_model --out <merged 目錄>
+
+# B. 部署機就地 merge：只拉小 adapter + base 合併（訓練端只需上傳 adapter，省 7GB 上傳）
+#    需容器有 peft（docker/thor 已含），會下載 base ~14GB
+./run.sh python3 servers/pi05/merge_on_device.py \
+    --adapter freshpapaa/pi05_openarm_adapter --out /root/checkpoints/pi05_greenpepper
+```
+
+起 server 與 client：
+
+```bash
+./run.sh bash
+./servers/pi05/start_inference_server.sh /root/checkpoints/pi05_greenpepper
+./run.sh ros2 run openarm_deploy smolvla_client --server 127.0.0.1:5556 --task "..."
+```
+
+上機前可先開環篩 checkpoint（MSE 高幾乎保證閉環失敗）：
+`python3 servers/pi05/open_loop_eval.py --ckpt <path>` 或 `--server <host:port>`。
 
 ## 資料語義（關鍵約束）
 
@@ -261,12 +297,19 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 可手動強制 
 
 ## 踩雷索引
 
-| 症狀 | 去哪看 |
-|---|---|
-| `ros2 run` 找不到 `openarm_*` | overlay 沒 build：`cd /workspace/ros2_ws && colcon build --symlink-install` |
-| 16 維舊資料集：左臂靜止 → MEAN_STD 正規化炸右臂 | `scripts/fix_static_arm_dims.py`、`servers/smolvla/norm_guard.py`（8 維主線已根治） |
-| 合併資料集被拒：features 不一致（影片 codec hevc vs av1） | 舊集先轉 av1 再合，見「資料集合併／拆分」一節 |
-| pick prompt 下抓完繼續往籃子移動 | 正常：pick 訓練資料尾巴含搬運段；不會誤開夾（見「資料語義」） |
-| ckpt 載入 `pretrained_revision not valid` | 訓練/推論 lerobot 版本落差，[部署指南 §5](ros2_ws/src/openarm_deploy/部署指南_smolvla.md) |
-| pi0.5 lerobot processor `KeyError` | 版本反覆改名，改走 openpi：`servers/openpi/` |
-| 更多設計決策 | [`docs/openarm_vla_project_handoff.md`](docs/openarm_vla_project_handoff.md) |
+| 症狀 | 原因 | 解法 |
+|---|---|---|
+| `ros2 run` 找不到 `openarm_*` | overlay 沒 build | `cd /workspace/ros2_ws && colcon build --symlink-install` |
+| `DecodingError: pretrained_revision not valid` | 訓練（Colab 新版 lerobot）vs 部署（0.5.2）版本落差，config 多了新欄位 | 刪掉 checkpoint `config.json` 的 `pretrained_revision`（無害）；長久解＝部署端 lerobot 對齊訓練版本 |
+| pi0.5 載入 processor `KeyError` | release ≤0.5.1 註冊名叫 `delta_`，新版叫 `relative_actions_processor` | 訓練與部署都釘 lerobot commit `192a0b92`（Dockerfile 已釘，build 尾端自檢） |
+| 載入找不到權重 / `from_pretrained` 失敗 | 該 checkpoint 缺 `model.safetensors`（從 Drive 搬時大檔沒跟來） | 換用完整的 checkpoint，或補上 ~1.2G 的 `model.safetensors` |
+| server 像卡住、`listening` 一直不出現 | stdout block-buffer（重導向到檔案時），其實已就緒 | 用 `python -u`；或直接用 client 連線判斷就緒，別看 log |
+| `pad_token_id ... got 128002` 警告 | transformers 5.x 與 SmolVLM tokenizer 小衝突 | **可忽略**（能跑）；出怪事再把 transformers 降到 4.x |
+| client 連不上 / timeout | 防火牆沒放 5555/5556、IP 錯、server 未起 | 開 port、確認 `<GPU機IP>`、先確認 server 印了 listening |
+| 相機抓不到 | Jetson 的 `/dev/v4l/by-path` 與開發機不同 | 改 `openarm_deploy/arm_io.py` 的 `Cfg.USB_CAMERAS` 三行 |
+| state 維度錯（6 而非 16） | 訓練用了 `--policy.path` 繼承 base 的 6 維 | 重訓改 `--policy.type=smolvla --policy.pretrained_path=...`，且不加 `--rename_map` |
+| 16 維舊資料集：左臂靜止 → MEAN_STD 正規化炸右臂 | 左臂每集停放位置不同，被當成 unit-variance 訊號 | `scripts/fix_static_arm_dims.py` + `servers/smolvla/norm_guard.py`（8 維主線已根治） |
+| 訓練 loss 5–80 劇烈震盪、梯度飆千 | 資料集 `stats.json` 分位距塌縮（q99−q01 < 1e-3） | `scripts/patch_dataset_stats.py` |
+| 合併資料集被拒：features 不一致 | 影片 codec 不同（hevc vs av1） | 舊集先轉 av1 再合，見「資料集合併／拆分」一節 |
+| pick prompt 下抓完繼續往籃子移動 | 正常：pick 訓練資料尾巴含搬運段 | 不會誤開夾（見「資料語義」） |
+| 更多設計決策 | — | [`docs/`](docs/) 內部知識庫 |
