@@ -50,9 +50,8 @@ OpenArm SmolVLA — pick/place 分段互動 client（右臂-only 8 維 ckpt）�
 跑在 Jetson 的 ROS2 Humble + lerobot 環境（需 pyzmq）。server 端沿用既有的
 smolvla_policy_server.py，不用改：
 
-  # GPU 機
-  # policy server 在主專案（本 repo 只有 client）：
-  #   python servers/smolvla/policy_server.py --ckpt <8維ckpt> --host 0.0.0.0 --port 5555
+  # server 端（單機就在本機，跨機則在 GPU 機）
+  python servers/smolvla/policy_server.py --ckpt <8維ckpt> --host 0.0.0.0 --port 5555
   # Jetson（先 dry-run 只印不發）
   source /opt/ros/humble/setup.bash
   ros2 run openarm_deploy smolvla_pickplace_client --server <GPU機IP>:5555

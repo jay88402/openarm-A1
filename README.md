@@ -9,13 +9,13 @@ Leader 雙臂（Dynamixel）
         ▼
 Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機
         ├──► 收資料 GUI ──► raw episodes ──► LeRobot 資料集
-        └──◄ VLA client ◄── policy server（GPU 機，不在本 repo）
+        └──◄ VLA client ◄── SmolVLA policy server（ZMQ，同機或 GPU 機）
                                 RTC chunk-blending @20Hz
 ```
 
-> **policy server 不在本 repo。** 推論 server（SmolVLA / pi0.5）跑在 GPU 機、不需要 ROS，
-> 與訓練、資料集工具一起留在主專案。本 repo 只有連過去的 **client**（ZMQ）。
-> 起 server 的方式見主專案。
+本 repo 自帶 **SmolVLA** 的 policy server（`servers/smolvla/`），所以單機部署
+（server 與手臂同一台）不必依賴其他 repo。訓練、資料集離線工具與 pi0.5 的
+LoRA merge／server 留在主專案。
 
 ## 套件
 
@@ -25,6 +25,9 @@ Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機
 | `openarm_data` | 收資料 GUI（單機／雙機／pick-place 拆段）、任務登記表 `TASKS`、raw→LeRobot 轉檔 |
 | `openarm_deploy` | 部署端 ZMQ client（SmolVLA 與 pi0.5 共用），共用 `arm_io.py` |
 | `openarm_bringup` | launch 檔集中地（`teleop.launch.py`、`deploy_smolvla.launch.py`），本身無節點 |
+
+另有 `servers/smolvla/`（**非 ROS**）：SmolVLA policy server（ZMQ 5555）+ `norm_guard`
++ 啟動腳本。單機部署時就在 thor 容器內跑；跨機時搬到 GPU 機跑。
 
 `openarm_deploy` 依賴 `openarm_data`：pickplace client 從 `TASKS` 讀語言指令，
 確保部署字串與訓練資料一字不差。
@@ -108,11 +111,22 @@ GUI 把 episode 以 JPEG 壓縮經 ZMQ 送到桌機，由桌機 GPU（NVENC）�
 
 ## VLA 部署
 
-先在 GPU 機起 policy server（**不在本 repo**，見主專案），然後：
+server（`servers/smolvla/`）不需要 ROS，腳本會自己清掉被 source 過的 ROS 環境變數。
+兩種擺法：
+
+```bash
+# 單機（server 與手臂同一台，thor 容器內），終端 1：
+./run.sh bash
+./servers/smolvla/start_inference_server.sh ./checkpoints/20000/pretrained_model
+
+# 跨機：server 改在 GPU 機上跑（conda activate lerobot），client 指過去即可
+```
+
+終端 2 —— bridge + 夾爪 + client 一次起（leader 發布器「不要」跑）：
 
 ```bash
 ./run.sh ros2 launch openarm_bringup deploy_smolvla.launch.py \
-  server:=<GPU機IP>:5555 \
+  server:=127.0.0.1:5555 \
   task:="pick up the green pepper and place it in the box"
 # dry-run 確認 θ 合理後加 execute:=true
 ```
@@ -125,7 +139,7 @@ launch 參數：`server:=` `task:=` `execute:=`（預設 false，只推論不送
 
 ```bash
 ./run.sh ros2 run openarm_deploy smolvla_client \
-  --server <GPU機IP>:5555 --right-only --task "..."
+  --server 127.0.0.1:5555 --right-only --task "..."
 ```
 
 pi0.5 走同一支 client，只是換 port（5556）。

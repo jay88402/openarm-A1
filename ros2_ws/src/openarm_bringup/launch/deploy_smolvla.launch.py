@@ -1,7 +1,10 @@
 """SmolVLA 部署（手臂機側）：bridge + 夾爪 + ZMQ client。
 
-policy server 不在本 repo —— 它跑在 GPU 機、沒有 ROS，屬於主專案
-（`servers/smolvla/start_inference_server.sh <ckpt>`）。先在那邊起好，然後（手臂機）：
+policy server 不需要 ROS，先起好（單機就在本容器內，跨機則在 GPU 機）：
+
+    servers/smolvla/start_inference_server.sh <ckpt>
+
+然後（手臂機）：
 
     ros2 launch openarm_bringup deploy_smolvla.launch.py \\
         server:=192.168.0.10:5555 task:="pick up the yarn" execute:=true
