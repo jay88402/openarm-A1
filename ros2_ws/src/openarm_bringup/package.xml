@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>openarm_bringup</name>
+  <version>0.1.0</version>
+  <description>
+    OpenArm launch 檔集中地：遙操作三件套、收資料、VLA 部署。
+    本身不含節點，只組合 openarm_teleop / openarm_data / openarm_deploy。
+  </description>
+  <maintainer email="doubleradiate@gmail.com">hungyu</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>openarm_teleop</exec_depend>
+  <exec_depend>openarm_data</exec_depend>
+  <exec_depend>openarm_deploy</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

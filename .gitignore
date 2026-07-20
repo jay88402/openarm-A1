@@ -23,6 +23,12 @@ Miniforge3-*.sh
 # Python
 __pycache__/
 *.pyc
+*.egg-info/
+
+# colcon 建置產物（ros2_ws overlay）
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
 
 # 本機工作檔
 .claude/

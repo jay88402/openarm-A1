@@ -88,7 +88,7 @@ def main():
 
     # 部署守門員自檢：leftfix / 右臂 8 維 ckpt 都應該是 no-op
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    "..", "openarm_smolvla_deploy"))
+                                    "..", "servers", "smolvla"))
     try:
         from norm_guard import NormGuard
         g = NormGuard(args.ckpt)

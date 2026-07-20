@@ -10,8 +10,8 @@
 #
 # 用法：
 #   ./run.sh                  # 進互動 bash
-#   ./run.sh python3 openarm_control/dual_machine/follower_data_collect_lerobot_gui.py --local
-#   ./run.sh python3 openarm_control/dual_arm_leader_follower_bridge_fixed.py   # 遙操作
+#   ./run.sh ros2 run openarm_data collect_gui --local
+#   ./run.sh ros2 run openarm_teleop bridge   # 遙操作
 #
 # CAN（遙操作）：can0/can1 是網路介面，靠 --network host + --privileged 直通，
 # bringup（ip link set ... bitrate 1000000）由 bridge 腳本自己做，不用先設。

@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>openarm_deploy</name>
+  <version>0.1.0</version>
+  <description>
+    OpenArm VLA 部署端 ROS2 client（跑在手臂機）：SmolVLA / pi0.5 / openpi 三種傳輸層，
+    共用 arm_io（/arm_command + /gripper_command + USB 相機）與 RTC chunk-blending。
+    policy server 不在這裡 —— 它跑在 GPU 機、無 ROS，見 repo 的 servers/。
+  </description>
+  <maintainer email="doubleradiate@gmail.com">hungyu</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <!-- pickplace client 從收資料端 TASKS 讀語言指令，確保與資料集一字不差 -->
+  <exec_depend>openarm_data</exec_depend>
+
+  <!-- pip 依賴（容器已裝，不走 rosdep）：opencv-python, pyzmq, lerobot, openpi-client -->
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

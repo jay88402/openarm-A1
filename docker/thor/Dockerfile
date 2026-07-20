@@ -39,6 +39,8 @@ RUN curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
     && apt-get update && apt-get install -y --no-install-recommends \
         ros-${ROS_DISTRO}-ros-base \
         ros-${ROS_DISTRO}-sensor-msgs \
+        python3-colcon-common-extensions \
+        python3-setuptools \
     && rm -rf /var/lib/apt/lists/*
 
 # 錄製 / 部署腳本的 Python 依賴
@@ -107,8 +109,11 @@ print('pi05 deps OK: lerobot', lerobot.__version__, '/ transformers', transforme
 #   的 SIGTERM）再 chown 一次，涵蓋這期間 docker exec 寫出的檔案。
 #   注意：ENTRYPOINT 不能 exec "$@"，否則 shell 被取代、trap 不會觸發。
 COPY entrypoint.sh /ros_entrypoint.sh
+#   docker exec 進來的 shell 不會跑 ENTRYPOINT，所以 overlay 也要在 .bashrc source 一次。
 RUN chmod +x /ros_entrypoint.sh \
-    && echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc
+    && echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc \
+    && echo '[ -f /workspace/ros2_ws/install/setup.bash ] && source /workspace/ros2_ws/install/setup.bash' \
+        >> /root/.bashrc
 
 WORKDIR /workspace
 ENTRYPOINT ["/ros_entrypoint.sh"]
