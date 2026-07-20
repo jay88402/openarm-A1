@@ -29,7 +29,12 @@ else
 fi
 
 # ROS2 若被 source 過會污染這個 python 的模組路徑，推論端不需要 ROS2 → 清掉保險
+#   （容器內兩邊都是系統 python3，其實無害；這行是為裸機 conda env 的情境）
 unset PYTHONPATH AMENT_PREFIX_PATH PYTHONHOME 2>/dev/null || true
+
+# policy_server 是 openarm_server 套件的模組（from openarm_server.norm_guard import ...）。
+# 這條路徑不吃 colcon overlay（上面剛把 PYTHONPATH 清掉），所以自己把套件根目錄補回去。
+export PYTHONPATH="$SCRIPT_DIR"
 
 # Thor 容器：base 映像的 LD_LIBRARY_PATH 把系統 CUDA 的 libcublas（13.0）排在前面，
 # 蓋掉 torch cu130 wheel 依賴的 pip 版 cuBLAS（nvidia/cu13/lib, 13.1）→ 推論第一個
@@ -63,7 +68,7 @@ echo "  ckpt   = $CKPT"
 echo "  listen = tcp://$HOST:$PORT   device=$DEVICE"
 echo "======================================================================"
 
-exec python3 "$SCRIPT_DIR/policy_server.py" \
+exec python3 -m openarm_server.policy_server \
   --ckpt "$CKPT" \
   --host "$HOST" \
   --port "$PORT" \

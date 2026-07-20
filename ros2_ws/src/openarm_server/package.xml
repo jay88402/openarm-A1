@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>openarm_server</name>
+  <version>0.1.0</version>
+  <description>
+    SmolVLA 推論 server（ZMQ REP 5555）+ norm_guard。
+
+    刻意「不是」ROS 節點 —— 沒有 rclpy 依賴、不開 node、不收發 topic，純 ZMQ。
+    收進 colcon 只是為了能用 `ros2 run openarm_server smolvla_policy_server` 啟動，
+    省得記路徑；單機部署（server 與手臂同在 thor 容器）時特別方便。
+
+    裸機 GPU 機（conda env、沒有也不該 source ROS）請改用 start_inference_server.sh，
+    它會把 ROS 環境變數清乾淨再跑。
+  </description>
+  <maintainer email="doubleradiate@gmail.com">hungyu</maintainer>
+  <license>Apache-2.0</license>
+
+  <!-- 沒有 rclpy / sensor_msgs：這支不是 ROS 節點，只借 ros2 run 當啟動器 -->
+  <!-- pip 依賴（thor 映像已裝進系統 python3）：lerobot, torch, opencv-python, pyzmq -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

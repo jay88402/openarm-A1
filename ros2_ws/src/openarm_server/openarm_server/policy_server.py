@@ -8,10 +8,14 @@ OpenArm 純 LeRobot SmolVLA — ZMQ 推論伺服器（方案 B，回 action chun
   - 推論流程 = prepare_observation_for_inference → preprocessor → predict_action_chunk
     → 逐步 postprocessor（與官方 policy_server._predict_action_chunk 同邏輯）。
 
-啟動（GPU 機）：
-  conda activate lerobot310
-  pip install pyzmq "transformers>=4.50" accelerate num2words
-  python smolvla_policy_server.py --ckpt <ckpt路徑> --host 0.0.0.0 --port 5555 --device cuda
+這支「不是」ROS 節點（無 rclpy、不開 node、不收發 topic），只是被收進 colcon 好用
+ros2 run 啟動。兩種跑法：
+
+  # thor 容器內（單機部署；lerobot 裝在系統 python3，與 ROS 同一個 python，不衝突）
+  ros2 run openarm_server smolvla_policy_server --ckpt <ckpt路徑> --port 5555 --device cuda
+
+  # 裸機 GPU 機（conda env，不該 source ROS）——腳本會先清掉 ROS 環境變數
+  ./start_inference_server.sh <ckpt路徑>
 
 協定（pickle over ZMQ REQ/REP；嚴格 recv↔send 一對一）：
   req {"cmd":"reset"}                                            → {"ok":True}
@@ -32,7 +36,7 @@ class Engine:
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
         from lerobot.policies.factory import make_pre_post_processors
         from lerobot.policies.utils import prepare_observation_for_inference
-        from norm_guard import NormGuard
+        from openarm_server.norm_guard import NormGuard
 
         self.torch = torch
         self.prep = prepare_observation_for_inference

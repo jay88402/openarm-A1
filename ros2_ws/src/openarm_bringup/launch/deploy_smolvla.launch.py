@@ -2,7 +2,7 @@
 
 policy server 不需要 ROS，先起好（單機就在本容器內，跨機則在 GPU 機）：
 
-    servers/smolvla/start_inference_server.sh <ckpt>
+    ros2 run openarm_server smolvla_policy_server --ckpt <ckpt> --port 5555 --device cuda
 
 然後（手臂機）：
 

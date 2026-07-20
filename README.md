@@ -13,7 +13,7 @@ Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機
                                 RTC chunk-blending @20Hz
 ```
 
-本 repo 自帶 **SmolVLA** 的 policy server（`servers/smolvla/`），所以單機部署
+本 repo 自帶 **SmolVLA** 的 policy server（`openarm_server` 套件），所以單機部署
 （server 與手臂同一台）不必依賴其他 repo。訓練、資料集離線工具與 pi0.5 的
 LoRA merge／server 留在主專案。
 
@@ -25,9 +25,10 @@ LoRA merge／server 留在主專案。
 | `openarm_data` | 收資料 GUI（單機／雙機／pick-place 拆段）、任務登記表 `TASKS`、raw→LeRobot 轉檔 |
 | `openarm_deploy` | 部署端 ZMQ client（SmolVLA 與 pi0.5 共用），共用 `arm_io.py` |
 | `openarm_bringup` | launch 檔集中地（`teleop.launch.py`、`deploy_smolvla.launch.py`），本身無節點 |
+| `openarm_server` | SmolVLA 推論 server（ZMQ 5555）+ `norm_guard`。**非 ROS 節點**，只借 `ros2 run` 當啟動器 |
 
-另有 `servers/smolvla/`（**非 ROS**）：SmolVLA policy server（ZMQ 5555）+ `norm_guard`
-+ 啟動腳本。單機部署時就在 thor 容器內跑；跨機時搬到 GPU 機跑。
+`openarm_server` 是唯一**不含 rclpy** 的套件：它不開 node、不收發 topic，純 ZMQ。
+收進 colcon 只是為了能用 `ros2 run` 啟動，省得記路徑。
 
 `openarm_deploy` 依賴 `openarm_data`：pickplace client 從 `TASKS` 讀語言指令，
 確保部署字串與訓練資料一字不差。
@@ -111,15 +112,21 @@ GUI 把 episode 以 JPEG 壓縮經 ZMQ 送到桌機，由桌機 GPU（NVENC）�
 
 ## VLA 部署
 
-server（`servers/smolvla/`）不需要 ROS，腳本會自己清掉被 source 過的 ROS 環境變數。
-兩種擺法：
+server 不是 ROS 節點，但一樣用 `ros2 run` 起，跟其他東西一致：
 
 ```bash
-# 單機（server 與手臂同一台，thor 容器內），終端 1：
-./run.sh bash
-./servers/smolvla/start_inference_server.sh ./checkpoints/20000/pretrained_model
+# 單機（server 與手臂同在 thor 容器），終端 1：
+./run.sh ros2 run openarm_server smolvla_policy_server \
+  --ckpt /root/checkpoints/20000/pretrained_model --port 5555 --device cuda
+```
 
-# 跨機：server 改在 GPU 機上跑（conda activate lerobot），client 指過去即可
+容器內 lerobot 裝在系統 python3、與 ROS 同一個 python，所以 source 過 ROS 不影響推論。
+
+**裸機 GPU 機**（conda env，不該 source ROS）沒有 colcon overlay，改用腳本——
+它會先把 ROS 環境變數清乾淨，並處理 Thor 的 cuBLAS 版本衝突：
+
+```bash
+./ros2_ws/src/openarm_server/start_inference_server.sh <ckpt>
 ```
 
 終端 2 —— bridge + 夾爪 + client 一次起（leader 發布器「不要」跑）：

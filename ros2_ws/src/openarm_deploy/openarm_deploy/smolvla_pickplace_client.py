@@ -51,7 +51,7 @@ OpenArm SmolVLA — pick/place 分段互動 client（右臂-only 8 維 ckpt）�
 smolvla_policy_server.py，不用改：
 
   # server 端（單機就在本機，跨機則在 GPU 機）
-  python servers/smolvla/policy_server.py --ckpt <8維ckpt> --host 0.0.0.0 --port 5555
+  ros2 run openarm_server smolvla_policy_server --ckpt <8維ckpt> --host 0.0.0.0 --port 5555
   # Jetson（先 dry-run 只印不發）
   source /opt/ros/humble/setup.bash
   ros2 run openarm_deploy smolvla_pickplace_client --server <GPU機IP>:5555
