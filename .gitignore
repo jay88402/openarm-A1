@@ -1,4 +1,4 @@
-# 模型 checkpoint（過大，不進 repo）
+# 模型 checkpoint（過大，不進 repo；docker/thor/run.sh 掛進容器 /root/checkpoints）
 checkpoint/
 checkpoints/
 ckpt/
@@ -6,18 +6,15 @@ ckpt/
 # HF 下載快取（docker/thor/run.sh 掛進容器 /root/.cache/huggingface）
 .cache/
 
-# 訓練輸出 + 重建資料集（11GB+；資料集可由 scripts/fix_static_arm_dims.py 重生）
-content/
-
-# HF 模型/dataset 快取（docker/train/run.sh 預設寫在這，約 1.4GB+）
-.hf-cache/
-
 # 資料集
 *.7z
 *.zip
 follower_lerobot_dataset*/
+follower_raw_episodes*/
 
-# 安裝檔
+# 本機工作目錄（主專案共用同一個 checkout 時會出現在這裡，不屬於本 repo）
+content/
+.hf-cache/
 Miniforge3-*.sh
 
 # Python
