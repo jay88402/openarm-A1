@@ -1,0 +1,45 @@
+# OpenArm 分段取放：一個 goal = 一段（PICK 或 PLACE）。
+#
+# PICK  goal succeed 的當下 = 夾爪夾著物件且 j4 已抬升（原本 console client 的 HOLD 進入點）。
+#       succeed 後 server 進 idle：停止推論、凍結最後一筆關節指令，夾爪維持閉合抓著物件，
+#       直到上層送出 PLACE goal（或別的 PICK goal 重來）。
+# PLACE goal succeed 的當下 = 物件放掉且手臂已收回接近打直的 home。
+#
+# 完成判定的閾值與依據見 openarm_deploy/pickplace_core.py 的檔頭與各 Detector docstring。
+
+# ---------------- Goal ----------------
+uint8 SEGMENT_PICK  = 1
+uint8 SEGMENT_PLACE = 2
+
+string task_key       # openarm_data.common.TASKS 的鍵（yarn / red_can / greenpepper / ...）
+                      # 語言指令由 server 從 TASKS 查表，確保與訓練資料一字不差
+uint8 segment         # SEGMENT_PICK / SEGMENT_PLACE
+bool execute          # 才真的發 /arm_command + /gripper_command。
+                      # 與節點參數 execute 取 AND：兩邊都是 true 才動手臂（雙保險，預設 dry-run）
+float64 timeout_sec   # 這一段的最長時間；<= 0 用節點參數 default_timeout_sec
+---
+# ---------------- Result ----------------
+uint8 RESULT_DETECTED = 0   # 偵測到完成（正常路徑）
+uint8 RESULT_CANCELED = 1   # 上層取消
+uint8 RESULT_TIMEOUT  = 2   # 逾時未偵測到完成
+
+bool success
+uint8 result_code
+string message
+float64[8] final_state      # 結束當下的右臂 8 維 [j1..j7, grip]（rad）
+float64 elapsed_sec
+---
+# ---------------- Feedback ----------------
+uint8 STAGE_OPENING   = 0   # pick：等夾爪張開
+uint8 STAGE_GRASPED   = 1   # pick：已夾住物件，等 j4 抬升
+uint8 STAGE_LIFTING   = 2   # pick：抬升條件成立中，確認秒數倒數
+uint8 STAGE_CARRYING  = 3   # place：搬運中，等夾爪張開放掉物件
+uint8 STAGE_RELEASED  = 4   # place：已放掉，等手臂收回 home
+uint8 STAGE_HOMING    = 5   # place：home 條件成立中，確認秒數倒數
+
+uint8 stage
+string detail         # 人看的階段說明
+float64 grip_rad      # 夾爪角（0 = 全合，越負越開）
+float64 lift_delta    # pick：j4 相對「夾住當下」的抬升量；未夾住時為 0
+float64 home_dist     # 七關節距 home（全 0）的 L2
+float64 elapsed_sec

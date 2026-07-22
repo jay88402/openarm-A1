@@ -10,8 +10,17 @@ policy server 不需要 ROS，先起好（單機就在本容器內，跨機則�
         server:=192.168.0.10:5555 task:="pick up the yarn" execute:=true
 
 預設 execute:=false（只推論不送命令），確認動作合理後再開 true。
-pickplace:=true 改用 pick/place 兩段式 client（語言指令由選單從 TASKS 選，
+pickplace:=true 改用 pick/place 兩段式 console client（語言指令由選單從 TASKS 選，
 不吃 task:= 參數）。
+
+pickplace_action:=true 改用 pick/place action server（一個 goal = 一段），語言指令由
+goal 的 task_key 查 TASKS：
+
+    ros2 launch openarm_bringup deploy_smolvla.launch.py \\
+        server:=192.168.0.10:5555 pickplace_action:=true execute:=true
+    ros2 action send_goal /pickplace_segment \\
+        openarm_interfaces/action/PickPlaceSegment \\
+        "{task_key: yarn, segment: 1, execute: true}" --feedback
 """
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
@@ -26,7 +35,20 @@ def _is_true(context, name):
 
 def _client_node(context, *args, **kwargs):
     """在 launch 期組 argv：--execute / --right-only 是 store_true，
-    得在這裡決定「帶或不帶」，不能用 substitution 硬拼（空字串會被 argparse 當位置參數）。"""
+    得在這裡決定「帶或不帶」，不能用 substitution 硬拼（空字串會被 argparse 當位置參數）。
+
+    action 版是純 ROS2 節點（吃 --ros-args 參數而非 argparse），所以另走一條分支。"""
+    if _is_true(context, 'pickplace_action'):
+        return [Node(
+            package='openarm_deploy', executable='pickplace_action_server',
+            name='pickplace_action_server', output='screen', emulate_tty=True,
+            parameters=[{
+                'server': LaunchConfiguration('server').perform(context),
+                'execute': _is_true(context, 'execute'),
+                'monitor': _is_true(context, 'monitor'),
+            }],
+        )]
+
     pickplace = _is_true(context, 'pickplace')
 
     argv = ['--server', LaunchConfiguration('server').perform(context)]
@@ -68,7 +90,11 @@ def generate_launch_description():
             description='右臂-only 8 維主線模型用 true'),
         DeclareLaunchArgument(
             'pickplace', default_value='false',
-            description='true 用 pick/place 兩段式 client'),
+            description='true 用 pick/place 兩段式 console client（手動除錯用）'),
+        DeclareLaunchArgument(
+            'pickplace_action', default_value='false',
+            description='true 用 pick/place action server（一個 goal = 一段）；'
+                        '優先於 pickplace，不吃 task:= 參數'),
         DeclareLaunchArgument(
             'monitor', default_value='false',
             description='開 tkinter 視窗即時預覽相機'),

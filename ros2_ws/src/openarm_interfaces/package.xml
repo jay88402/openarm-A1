@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>openarm_interfaces</name>
+  <version>0.1.0</version>
+  <description>
+    OpenArm 自訂 ROS2 介面（action / srv / msg）。
+    介面必須用 ament_cmake 產生，所以與 ament_python 的 openarm_deploy 等套件分開放。
+  </description>
+  <maintainer email="doubleradiate@gmail.com">hungyu</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>rosidl_default_generators</buildtool_depend>
+
+  <!-- action 的 goal/result/feedback 包裝訊息需要 action_msgs -->
+  <depend>action_msgs</depend>
+
+  <exec_depend>rosidl_default_runtime</exec_depend>
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
