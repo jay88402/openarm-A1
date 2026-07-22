@@ -102,19 +102,46 @@ RUN python3 -c "import lerobot, transformers; import lerobot.processor.relative_
 from lerobot.processor.pipeline import ProcessorStepRegistry as R; R.get('relative_actions_processor'); \
 print('pi05 deps OK: lerobot', lerobot.__version__, '/ transformers', transformers.__version__, '/ relative_actions_processor registered')"
 
-# 進容器自動 source ROS；收工時把 bind mount 的檔案交還給主機使用者
-#   容器內跑的是 root（CAN bringup / serial 需要），寫到 bind mount 的錄製資料、
-#   __pycache__、HF 快取在主機上都會變成 root:root，主機使用者刪不掉也改不動。
-#   run.sh 會帶 HOST_UID/HOST_GID 進來；啟動時先修上一輪殘留，結束時（含 docker stop
-#   的 SIGTERM）再 chown 一次，涵蓋這期間 docker exec 寫出的檔案。
-#   注意：ENTRYPOINT 不能 exec "$@"，否則 shell 被取代、trap 不會觸發。
-COPY entrypoint.sh /ros_entrypoint.sh
-#   docker exec 進來的 shell 不會跑 ENTRYPOINT，所以 overlay 也要在 .bashrc source 一次。
-RUN chmod +x /ros_entrypoint.sh \
-    && echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> /root/.bashrc \
-    && echo '[ -f /workspace/ros2_ws/install/setup.bash ] && source /workspace/ros2_ws/install/setup.bash' \
-        >> /root/.bashrc
+# 容器內使用者：直接沿用主機的 UID/GID
+#   以前容器跑 root，寫到 bind mount 的錄製資料、colcon build/install、__pycache__、
+#   HF 快取在主機上都變成 root:root，主機使用者改不動也刪不掉（entrypoint 事後 chown
+#   只在啟動/結束各跑一次，容器還開著的期間仍然是 root）。
+#   改成建一個 UID/GID 跟主機一致的使用者來跑，檔案「當下」就是主機使用者所有，
+#   完全不需要 chown。root 權限（CAN ip link bringup、udev、apt/pip）走 NOPASSWD sudo：
+#   容器是 --privileged，sudo 提上去的 root 一樣有完整 capability，
+#   而 bridge.py 的 _sudo_prefix() 偵測到非 root 會自動加 sudo，不必改程式。
+#   UID/GID 不是 1000 的話：build.sh 會帶 --build-arg 進來。
+ARG HOST_UID=1000
+ARG HOST_GID=1000
+ARG HOST_USER=dev
+RUN apt-get update && apt-get install -y --no-install-recommends sudo \
+    && rm -rf /var/lib/apt/lists/* \
+    # Ubuntu 24.04 base 內建的 ubuntu 使用者就佔著 UID 1000，先讓開
+    && if getent passwd "${HOST_UID}" >/dev/null; then \
+           userdel -r "$(getent passwd "${HOST_UID}" | cut -d: -f1)" 2>/dev/null || true; \
+       fi \
+    && if ! getent group "${HOST_GID}" >/dev/null; then \
+           groupadd -g "${HOST_GID}" "${HOST_USER}"; \
+       fi \
+    && useradd -m -u "${HOST_UID}" -g "${HOST_GID}" -s /bin/bash "${HOST_USER}" \
+    && echo "${HOST_USER} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${HOST_USER} \
+    && chmod 0440 /etc/sudoers.d/${HOST_USER} \
+    # /dev 直通進來的 serial（U2D2 /dev/ttyUSB*）、相機、GPIO 都靠 group 判權限
+    && for g in dialout plugdev video audio i2c render; do \
+           getent group "$g" >/dev/null || groupadd "$g"; \
+           usermod -aG "$g" "${HOST_USER}"; \
+       done
 
+# 進容器自動 source ROS overlay
+#   docker exec 進來的 shell 不會跑 ENTRYPOINT，所以 overlay 也要在 .bashrc source 一次。
+COPY entrypoint.sh /ros_entrypoint.sh
+RUN chmod +x /ros_entrypoint.sh \
+    && for rc in /root/.bashrc "/home/${HOST_USER}/.bashrc"; do \
+           echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> "$rc"; \
+           echo '[ -f /workspace/ros2_ws/install/setup.bash ] && source /workspace/ros2_ws/install/setup.bash' >> "$rc"; \
+       done
+
+USER ${HOST_USER}
 WORKDIR /workspace
 ENTRYPOINT ["/ros_entrypoint.sh"]
 CMD ["bash"]

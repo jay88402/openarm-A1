@@ -3,9 +3,10 @@
 #
 # 掛載：
 #   本腳本的「祖父級目錄」（= openarm repo 根目錄）→ /workspace
-#   ~/follower_raw_episodes、~/follower_lerobot_dataset → 容器內 /root/ 同名目錄
-#   <repo>/checkpoints（可用 CKPT_DIR 覆寫）→ /root/checkpoints（smolvla / pi0.5 模型權重）
-#   <repo>/.cache/huggingface（可用 HF_CACHE_DIR 覆寫）→ /root/.cache/huggingface（HF 下載快取，持久化）
+#   ~/follower_raw_episodes、~/follower_lerobot_dataset → 容器內家目錄同名目錄
+#   <repo>/checkpoints（可用 CKPT_DIR 覆寫）→ ~/checkpoints（smolvla / pi0.5 模型權重）
+#   <repo>/.cache/huggingface（可用 HF_CACHE_DIR 覆寫）→ ~/.cache/huggingface（HF 下載快取，持久化）
+# 容器內家目錄 = /home/<你的主機帳號>（以前是 /root）。
 #   /dev（相機 /dev/v4l/by-path、U2D2 /dev/ttyUSB*）、X11（GUI）
 #
 # 用法：
@@ -16,9 +17,9 @@
 # CAN（遙操作）：can0/can1 是網路介面，靠 --network host + --privileged 直通，
 # bringup（ip link set ... bitrate 1000000）由 bridge 腳本自己做，不用先設。
 #
-# 檔案權限：容器內跑 root（CAN / serial 需要），寫到 bind mount 的檔案在主機上會是
-# root:root。這裡把 HOST_UID/HOST_GID 傳進去，entrypoint.sh 會在容器啟動與結束時
-# 把上面那些掛載目錄 chown 回主機使用者。
+# 檔案權限：容器內以「跟主機同 UID/GID 的使用者」執行（映像 build 時就綁好，見
+# Dockerfile / build.sh），bind mount 寫出的檔案在主機上直接就是你的，不需 chown。
+# 需要 root 的動作（CAN bringup、apt/pip）在容器內用 sudo，已設 NOPASSWD。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,6 +28,8 @@ WORKSPACE_SRC="$(realpath "${SCRIPT_DIR}/../..")"
 
 IMAGE_TAG="${IMAGE_TAG:-openarm-thor:latest}"
 CONTAINER_NAME="${CONTAINER_NAME:-openarm-thor}"
+# 容器內的家目錄：非 root 使用者，資料掛在這底下（以前是 /root/）
+CONTAINER_HOME="/home/$(id -un)"
 
 # 資料目錄（不存在先建，避免 docker 以 root 幫忙建）
 RAW_DIR="${HOME}/follower_raw_episodes"
@@ -52,9 +55,10 @@ if docker info 2>/dev/null | grep -q 'Runtimes:.*nvidia'; then
     RUNTIME_ARGS+=(--runtime nvidia)
 fi
 
-# GUI：允許容器內 root 連本機 X server（tkinter 視窗）
+# GUI：允許本機容器連 X server（tkinter 視窗）。容器內已是同 UID，通常本來就通，
+# 這行只是保險（含日後改回 root 執行的情況）。
 if command -v xhost >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
-    xhost +local:root >/dev/null 2>&1 || true
+    xhost +local: >/dev/null 2>&1 || true
 fi
 
 # 容器已在跑就直接 attach 進去，不要重新 docker run
@@ -75,14 +79,12 @@ exec docker run -it --rm \
     -v /dev:/dev \
     -e DISPLAY="${DISPLAY:-:0}" \
     -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" \
-    -e HOST_UID="$(id -u)" \
-    -e HOST_GID="$(id -g)" \
     -v /tmp/.X11-unix:/tmp/.X11-unix \
     -v "${WORKSPACE_SRC}":/workspace \
-    -v "${RAW_DIR}":/root/follower_raw_episodes \
-    -v "${DATASET_DIR}":/root/follower_lerobot_dataset \
-    -v "${CKPT_DIR}":/root/checkpoints \
-    -v "${HF_CACHE_DIR}":/root/.cache/huggingface \
+    -v "${RAW_DIR}":"${CONTAINER_HOME}/follower_raw_episodes" \
+    -v "${DATASET_DIR}":"${CONTAINER_HOME}/follower_lerobot_dataset" \
+    -v "${CKPT_DIR}":"${CONTAINER_HOME}/checkpoints" \
+    -v "${HF_CACHE_DIR}":"${CONTAINER_HOME}/.cache/huggingface" \
     -w /workspace \
     -e HF_TOKEN="${HF_TOKEN:-}" \
     "${IMAGE_TAG}" "$@"

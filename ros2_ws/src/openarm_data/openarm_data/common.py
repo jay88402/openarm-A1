@@ -33,10 +33,10 @@ import numpy as np
 #     OPENARM_TASK=red_can ros2 run openarm_data collect_gui --local
 #     OPENARM_TASK=red_can python3 convert_raw_to_lerobot.py
 #
-# ⚠ raw / dataset 路徑必須留在 docker 掛載點「底下」。容器裡 ~ = /root，而只有這兩個
-#   目錄掛到主機：
-#       /home/iclab/follower_raw_episodes    → /root/follower_raw_episodes
-#       /home/iclab/follower_lerobot_dataset → /root/follower_lerobot_dataset
+# ⚠ raw / dataset 路徑必須留在 docker 掛載點「底下」。容器裡 ~ = /home/<主機帳號>
+#   （容器以跟主機同 UID 的使用者執行），而只有這兩個目錄掛到主機：
+#       /home/iclab/follower_raw_episodes    → ~/follower_raw_episodes
+#       /home/iclab/follower_lerobot_dataset → ~/follower_lerobot_dataset
 #   新任務一律開子目錄，別在 ~ 底下另開平行目錄——否則資料只存在容器內部的 overlay fs，
 #   容器一重建就整包消失。
 #   （raw/dataset 的掃描都是非遞迴 glob("ep_*")，子目錄不會被誤掃到。）

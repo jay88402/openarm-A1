@@ -42,7 +42,10 @@ cd docker/thor && ./build.sh     # build（內含 ROS2 Jazzy + 相機 + CAN + co
 ```
 
 - 掛載：repo → `/workspace`；另掛 `~/follower_raw_episodes`、`~/follower_lerobot_dataset`、
-  `<repo>/checkpoints` → `/root/` 同名目錄。
+  `<repo>/checkpoints` → 容器內家目錄同名目錄。
+- **檔案權限**：容器內的使用者跟主機同 UID/GID（`build.sh` build 時綁定），所以容器寫出的
+  檔案（錄製資料、`colcon build` 產物、HF 快取）在主機上直接就是你的，可以直接編輯／刪除。
+  容器內要 root 就用 `sudo`（已設 NOPASSWD）。**換一台主機或換帳號要重新 `./build.sh`。**
 - CAN（`can0`/`can1`）靠 `--network host --privileged` 直通；bringup 由 bridge 節點自己做。
 - **HF_TOKEN**：pi0.5 需要（gated paligemma），進容器前先 `export HF_TOKEN=hf_...`。
   SmolVLA 與純錄資料用不到。**token 一律走環境變數，不要寫進任何檔案。**
@@ -117,7 +120,7 @@ server 不是 ROS 節點，但一樣用 `ros2 run` 起，跟其他東西一致�
 ```bash
 # 單機（server 與手臂同在 thor 容器），終端 1：
 ./run.sh ros2 run openarm_server smolvla_policy_server \
-  --ckpt /root/checkpoints/20000/pretrained_model --port 5555 --device cuda
+  --ckpt ~/checkpoints/20000/pretrained_model --port 5555 --device cuda
 ```
 
 容器內 lerobot 裝在系統 python3、與 ROS 同一個 python，所以 source 過 ROS 不影響推論。

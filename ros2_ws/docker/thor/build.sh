@@ -10,7 +10,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE_TAG="${IMAGE_TAG:-openarm-thor:latest}"
 
-echo "==> docker build -t ${IMAGE_TAG} ${SCRIPT_DIR}"
-docker build -t "${IMAGE_TAG}" "$@" "${SCRIPT_DIR}"
+# 容器內使用者建成跟「現在這個主機使用者」同 UID/GID，bind mount 寫出的檔案
+# 在主機上才不會變 root:root（詳見 Dockerfile 的 HOST_UID 段）。
+echo "==> docker build -t ${IMAGE_TAG} ${SCRIPT_DIR}（容器內使用者 $(id -un) $(id -u):$(id -g)）"
+docker build -t "${IMAGE_TAG}" \
+    --build-arg HOST_UID="$(id -u)" \
+    --build-arg HOST_GID="$(id -g)" \
+    --build-arg HOST_USER="$(id -un)" \
+    "$@" "${SCRIPT_DIR}"
 
 echo "==> 完成：${IMAGE_TAG}（啟動請用 ./run.sh）"
