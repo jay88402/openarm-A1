@@ -23,11 +23,47 @@ ros2 run 啟動。兩種跑法：
        "task":str,"n":50}                                        → {"ok":True,"chunk":[np16,...]}
 """
 import argparse
+import os
 import pickle  # nosec  — 內網自用；勿暴露公網
+import sys
 
 import numpy as np
 import cv2
 import zmq
+
+
+def _prepend_pip_cublas_to_ld_path():
+    """thor 容器內用 `ros2 run` 啟動時不會經過 start_inference_server.sh：base 映像的
+    LD_LIBRARY_PATH 把系統 CUDA 的 libcublas（13.0）排在 torch cu130 wheel 依賴的
+    pip 版 cuBLAS（nvidia/cu13/lib，13.1）前面 → 推論第一個 matmul 就炸
+    CUBLAS_STATUS_NOT_INITIALIZED / INVALID_VALUE。
+
+    把 pip 版排到最前面並「re-exec 自己一次」：LD_LIBRARY_PATH 由動態連結器在
+    進程啟動時讀取，進程起來之後再改 os.environ 對已排定的搜尋路徑無效，所以必須在
+    import torch（Engine 內才 import）之前重啟。start_inference_server.sh 用同一套
+    邏輯（鎖定真的含 libcublasLt 的目錄，cu* 會誤中 cusparselt），這裡搬進 python
+    讓 `ros2 run` 那條啟動路徑也涵蓋，兩邊互不打架（腳本已排好時本函式偵測到就跳過）。
+    """
+    if os.environ.get("_OPENARM_LD_FIXED"):
+        return
+    os.environ["_OPENARM_LD_FIXED"] = "1"  # 防 re-exec 無限迴圈
+    import glob
+    nv_lib = None
+    try:
+        import nvidia
+        hits = sorted(sum((glob.glob(os.path.join(p, "cu*", "lib", "libcublasLt.so*"))
+                           for p in nvidia.__path__), []))
+        if hits:
+            nv_lib = os.path.dirname(hits[0])
+    except ImportError:
+        pass
+    if not nv_lib:
+        return  # 沒裝 pip 版 cuBLAS（裸機 conda 由腳本處理）→ 什麼都不動
+    cur = os.environ.get("LD_LIBRARY_PATH", "")
+    if cur.split(os.pathsep)[0] == nv_lib:
+        return  # 已在最前（多半是腳本排好的）→ 免重啟
+    os.environ["LD_LIBRARY_PATH"] = nv_lib + (os.pathsep + cur if cur else "")
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 class Engine:
@@ -90,6 +126,7 @@ class Engine:
 
 
 def main():
+    _prepend_pip_cublas_to_ld_path()  # 必須在 Engine 裡 import torch 之前
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--host", default="0.0.0.0")
