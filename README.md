@@ -30,7 +30,7 @@ python3 openarm_control/follower_gripper_node.py                 # 夾爪
 `convert_raw_to_lerobot.py` 轉檔（逐段讀 `meta.task`，兩段各自進資料集）。
 
 ```bash
-  env OPENARM_TASK=yarn \
+  env OPENARM_TASK=banana \
   python3 openarm_control/dual_machine/follower_data_collect_pickplace_gui.py
 ```
 
