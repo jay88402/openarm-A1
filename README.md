@@ -25,7 +25,7 @@ LoRA merge／server 留在主專案。
 | `openarm_data` | 收資料 GUI（單機／雙機／pick-place 拆段）、任務登記表 `TASKS`、raw→LeRobot 轉檔 |
 | `openarm_deploy` | 部署端 ZMQ client（SmolVLA 與 pi0.5 共用），共用 `arm_io.py` |
 | `openarm_bringup` | launch 檔集中地（`teleop.launch.py`、`deploy_smolvla.launch.py`），本身無節點 |
-| `openarm_server` | SmolVLA 推論 server（ZMQ 5555）+ `norm_guard`。**非 ROS 節點**，只借 `ros2 run` 當啟動器 |
+| `openarm_server` | SmolVLA / pi0.5 推論 server（ZMQ 5555 / 5556）+ `norm_guard`。**非 ROS 節點**，只借 `ros2 run` 當啟動器 |
 
 `openarm_server` 是唯一**不含 rclpy** 的套件：它不開 node、不收發 topic，純 ZMQ。
 收進 colcon 只是為了能用 `ros2 run` 啟動，省得記路徑。
@@ -121,7 +121,17 @@ server 不是 ROS 節點，但一樣用 `ros2 run` 起，跟其他東西一致�
 # 單機（server 與手臂同在 thor 容器），終端 1：
 ./run.sh ros2 run openarm_server smolvla_policy_server \
   --ckpt ~/checkpoints/20000/pretrained_model --port 5555 --device cuda
+
+# pi0.5 ckpt（同一支 server，預設 port 5556）：
+./run.sh ros2 run openarm_server pi05_policy_server \
+  --ckpt ~/checkpoints/pi05/030000_merged --port 5556 --device cuda
 ```
+
+policy 類型由 ckpt 的 config 決定，兩個 entry point 只差預設 port；維度也跟著 ckpt 走
+（雙臂 16 / 右臂-only 8），啟動時會印 `state 維度 = ? ，action 維度 = ?`，對不上就是 ckpt 拿錯。
+
+pi0.5 的 ckpt 若是 LoRA adapter 要**先 merge**（`PI05Policy.from_pretrained` 不吃 adapter），
+merge 工具在 `gpu-side` 分支的 `openarm_pi05_deploy/merge_lora.py`。
 
 容器內 lerobot 裝在系統 python3、與 ROS 同一個 python，所以 source 過 ROS 不影響推論。
 
@@ -152,7 +162,8 @@ launch 參數：`server:=` `task:=` `execute:=`（預設 false，只推論不送
   --server 127.0.0.1:5555 --right-only --task "..."
 ```
 
-pi0.5 走同一支 client，只是換 port（5556）。
+pi0.5 走同一支 client，只是換 port（5556）；`--right-only` 要與 server 載入的 ckpt 維度一致，
+不一致時 server 會直接回錯（不會靜靜地送錯指令給馬達）。
 
 ### pick/place 分段互動版
 

@@ -15,13 +15,15 @@ setup(
     zip_safe=True,
     maintainer='hungyu',
     maintainer_email='doubleradiate@gmail.com',
-    description='SmolVLA ZMQ 推論 server（非 ROS 節點，只借 ros2 run 當啟動器）。',
+    description='SmolVLA / pi0.5 ZMQ 推論 server（非 ROS 節點，只借 ros2 run 當啟動器）。',
     license='Apache-2.0',
     entry_points={
         'console_scripts': [
             # 不是 ROS 節點：entry point 只是 setuptools console_script，
             # ros2 run 找得到就能跑，與 rclpy 無關。
+            # 兩個名字是同一支 server（policy 類型讀 ckpt config），只差預設 port。
             'smolvla_policy_server = openarm_server.policy_server:main',
+            'pi05_policy_server = openarm_server.policy_server:main_pi05',
         ],
     },
 )

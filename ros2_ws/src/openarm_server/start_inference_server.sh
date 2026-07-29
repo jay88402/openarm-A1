@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # 啟動「推論伺服端」policy_server.py（ZMQ REP，ckpt 在本機、GPU 推論）。
+# SmolVLA / pi0.5 共用——policy 類型由 ckpt 的 config 決定，這支腳本不用改。
 #
 # 環境：lerobot（0.5.2）—— 實測只有這個 env 能跑 smolvla 推論
 #        （lerobot310 缺 transformers，會 import 失敗）。
+#        pi0.5 另需 patched transformers 4.53.3（fix/lerobot_openpi 分支）。
 # 搭配：手臂機跑 ros2 run openarm_deploy smolvla_client --server <本機IP>:5555。
 #
 # 用法：
 #   ./start_inference_server.sh                         # 全用預設
 #   ./start_inference_server.sh <ckpt> <host> <port> <device>
 #   CKPT=/path ./start_inference_server.sh              # 用環境變數覆寫
+#   ./start_inference_server.sh <pi05_ckpt> 0.0.0.0 5556   # pi0.5 慣例用 5556
 set -euo pipefail
 
 # ---- 可覆寫參數（位置參數 > 環境變數 > 預設）----

@@ -4,11 +4,13 @@
   <name>openarm_server</name>
   <version>0.1.0</version>
   <description>
-    SmolVLA 推論 server（ZMQ REP 5555）+ norm_guard。
+    SmolVLA / pi0.5 推論 server（ZMQ REP，預設 5555 / 5556）+ norm_guard。
+    policy 類型由 ckpt 的 config 決定，兩個 entry point 是同一支 server，只差預設 port。
 
     刻意「不是」ROS 節點 —— 沒有 rclpy 依賴、不開 node、不收發 topic，純 ZMQ。
-    收進 colcon 只是為了能用 `ros2 run openarm_server smolvla_policy_server` 啟動，
-    省得記路徑；單機部署（server 與手臂同在 thor 容器）時特別方便。
+    收進 colcon 只是為了能用 `ros2 run openarm_server smolvla_policy_server`
+    （或 `pi05_policy_server`）啟動，省得記路徑；單機部署（server 與手臂同在 thor
+    容器）時特別方便。
 
     裸機 GPU 機（conda env、沒有也不該 source ROS）請改用 start_inference_server.sh，
     它會把 ROS 環境變數清乾淨再跑。
