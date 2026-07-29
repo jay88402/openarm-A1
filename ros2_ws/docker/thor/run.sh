@@ -49,28 +49,10 @@ if [ -z "${HF_TOKEN:-}" ]; then
     echo "         需要的話先 export HF_TOKEN=hf_...（錄製/遙操作可忽略此訊息）。" >&2
 fi
 
-# Jetson 上有 nvidia runtime 就掛 GPU；沒有（或一般 x86 測試機）就略過。
-#
-# 光看 docker info 不夠：映像烙了 NVIDIA_REQUIRE_CUDA（本映像的 base 是 CUDA 13），
-# host 驅動不滿足時 nvidia-container-runtime 會在建 OCI spec 階段就拒絕，容器根本沒起來
-# ——加上 --rm，使用者只看到「閃退」。實測 Orin（JetPack 6，540/570 系驅動）跑這顆
-# Thor 映像就是這樣：requirements not met: cuda>=13.0。
-# 所以這裡實際起一個容器探測，掛不上就退回無 GPU 模式（遙操作/錄資料本來就不需要 GPU；
-# 推論改走跨機：手臂機跑 client，GPU 機跑 policy server）。
-#   USE_GPU=0 ./run.sh  強制不掛 GPU（跳過探測）
-#   USE_GPU=1 ./run.sh  強制掛（探測失敗也照掛，讓錯誤訊息完整噴出來）
+# Jetson 上有 nvidia runtime 就掛 GPU；沒有（或一般 x86 測試機）就略過
 RUNTIME_ARGS=()
-if [ "${USE_GPU:-auto}" != "0" ] && docker info 2>/dev/null | grep -q 'Runtimes:.*nvidia'; then
-    if [ "${USE_GPU:-auto}" = "1" ] \
-       || docker run --rm --runtime nvidia "${IMAGE_TAG}" true >/dev/null 2>&1; then
-        RUNTIME_ARGS+=(--runtime nvidia)
-    else
-        echo "[run.sh] nvidia runtime 掛不上這顆映像（多半是 host 驅動版本不滿足映像的" >&2
-        echo "         NVIDIA_REQUIRE_CUDA，例如 Orin/JetPack 6 跑 Thor/CUDA 13 映像）。" >&2
-        echo "         → 改以「無 GPU」模式啟動：遙操作與錄資料不受影響；本機推論不可用，" >&2
-        echo "           請改跨機（GPU 機跑 policy server，本機只跑 client）。" >&2
-        echo "         完整錯誤：USE_GPU=1 ./run.sh" >&2
-    fi
+if docker info 2>/dev/null | grep -q 'Runtimes:.*nvidia'; then
+    RUNTIME_ARGS+=(--runtime nvidia)
 fi
 
 # GUI：允許本機容器連 X server（tkinter 視窗）。容器內已是同 UID，通常本來就通，

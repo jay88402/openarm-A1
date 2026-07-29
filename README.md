@@ -196,7 +196,6 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 手動強制 HOL
 
 | 症狀 | 原因 | 解法 |
 |---|---|---|
-| `./run.sh` 秒退、沒有訊息 | host 驅動不滿足映像的 `NVIDIA_REQUIRE_CUDA`（Orin/JetPack 6 跑 Thor/CUDA 13 映像必中） | run.sh 會自動降級成無 GPU 並印原因；想看完整錯誤用 `USE_GPU=1 ./run.sh`。Orin 只能當 client，推論走跨機 |
 | `ros2 run` 找不到 `openarm_*` | overlay 沒 build | `cd /workspace/ros2_ws && colcon build --symlink-install` |
 | 相機抓不到 | Jetson 的 `/dev/v4l/by-path` 與開發機不同 | 改 `openarm_deploy/arm_io.py` 的 `Cfg.USB_CAMERAS` |
 | client 連不上 / timeout | 防火牆沒放 5555/5556、IP 錯、server 未起 | 開 port、確認 GPU 機 IP、先確認 server 已 listening |
