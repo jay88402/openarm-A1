@@ -88,7 +88,7 @@ raw/資料集路徑、repo_id、語言指令），**沒設就直接拒跑**。�
 ./run.sh env OPENARM_TASK=red_can ros2 run openarm_data collect_gui --local
 
 # pick/place 拆段版：一段連續實演自動切成兩個 episode
-./run.sh env OPENARM_TASK=yarn ros2 run openarm_data collect_pickplace_gui
+./run.sh env OPENARM_TASK=banana ros2 run openarm_data collect_pickplace_gui
 
 # 轉檔成 LeRobot 資料集
 ./run.sh env OPENARM_TASK=red_can ros2 run openarm_data convert_raw_to_lerobot --right-only
