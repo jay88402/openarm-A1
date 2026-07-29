@@ -33,13 +33,27 @@ LoRA merge／server 留在主專案。
 `openarm_deploy` 依賴 `openarm_data`：pickplace client 從 `TASKS` 讀語言指令，
 確保部署字串與訓練資料一字不差。
 
-## 容器（Jetson Thor，arm64）
+## 容器（Jetson，arm64）
 
 ```bash
 cd docker/thor && ./build.sh     # build（內含 ROS2 Jazzy + 相機 + CAN + colcon + lerobot 推論）
 ./run.sh                         # 進互動 bash；已在跑就自動 attach，開幾個終端都行
 ./run.sh <指令>                  # 直接在容器內跑一個指令
 ```
+
+**Jetson Orin 用 `docker/orin/`**（共用 thor 的 Dockerfile，只換 base image）：
+
+```bash
+cd docker/orin && ./build.sh && ./run.sh
+```
+
+Thor 那顆映像的 base 是 CUDA 13，烙了 `NVIDIA_REQUIRE_CUDA=cuda>=13.0`；Orin 是
+JetPack 6（540/570 系驅動）不滿足，`--runtime nvidia` 會在建 OCI spec 階段直接被拒，
+症狀是 `./run.sh` 秒退無訊息。orin 版 base 換成 `ubuntu:24.04`（沒有那個烙印）、
+且**絕不加 `--runtime nvidia`**。ROS 2 Jazzy 與 host 的 Ubuntu 22.04 無關，遙操作／
+收資料／client 全部照常；**本機 GPU 推論在 Orin 上不支援**（JetPack 6 的 torch wheel 是
+cp310/CUDA 12.6，對不上 24.04 的 python 3.12），推論改走跨機：GPU 機跑 policy server，
+Orin 只跑 client。
 
 - 掛載：repo → `/workspace`；另掛 `~/follower_raw_episodes`、`~/follower_lerobot_dataset`、
   `<repo>/checkpoints` → 容器內家目錄同名目錄。
@@ -196,6 +210,7 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 手動強制 HOL
 
 | 症狀 | 原因 | 解法 |
 |---|---|---|
+| Orin 上 `./run.sh` 秒退無訊息 | 拿 thor 映像（CUDA 13 base）配 `--runtime nvidia`，驅動不滿足 `cuda>=13.0` | 改用 `docker/orin/`（ubuntu:24.04 base、不掛 GPU） |
 | `ros2 run` 找不到 `openarm_*` | overlay 沒 build | `cd /workspace/ros2_ws && colcon build --symlink-install` |
 | 相機抓不到 | Jetson 的 `/dev/v4l/by-path` 與開發機不同 | 改 `openarm_deploy/arm_io.py` 的 `Cfg.USB_CAMERAS` |
 | client 連不上 / timeout | 防火牆沒放 5555/5556、IP 錯、server 未起 | 開 port、確認 GPU 機 IP、先確認 server 已 listening |
