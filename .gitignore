@@ -16,6 +16,16 @@ follower_raw_episodes*/
 content/
 .hf-cache/
 Miniforge3-*.sh
+# GPU 機側工具在 gpu-side 分支；切回本分支時這些目錄會以未追蹤殘留在工作區
+openarm_pi05_deploy/
+openarm_smolvla_deploy/
+openarm_control/
+training/
+servers/
+logs/
+
+# 評估產物（可用 gpu-side 的 run_open_loop_eval.sh 重生）
+open_loop_eval_plots/
 
 # Python
 __pycache__/
