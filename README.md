@@ -131,7 +131,7 @@ policy 類型由 ckpt 的 config 決定，兩個 entry point 只差預設 port�
 （雙臂 16 / 右臂-only 8），啟動時會印 `state 維度 = ? ，action 維度 = ?`，對不上就是 ckpt 拿錯。
 
 pi0.5 的 ckpt 若是 LoRA adapter 要**先 merge**（`PI05Policy.from_pretrained` 不吃 adapter），
-merge 工具在 `gpu-side` 分支的 `openarm_pi05_deploy/merge_lora.py`。
+merge 工具在 `old_main` 分支的 `openarm_pi05_deploy/merge_lora.py`。
 
 容器內 lerobot 裝在系統 python3、與 ROS 同一個 python，所以 source 過 ROS 不影響推論。
 
