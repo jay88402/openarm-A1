@@ -4,8 +4,9 @@
   <name>openarm_server</name>
   <version>0.1.0</version>
   <description>
-    SmolVLA / pi0.5 推論 server（ZMQ REP，預設 5555 / 5556）+ norm_guard。
-    policy 類型由 ckpt 的 config 決定，兩個 entry point 是同一支 server，只差預設 port。
+    SmolVLA / pi0.5 推論 server（ZMQ REP，預設 5555 / 5556）+ norm_guard，
+    外加 pi0.5 LoRA adapter 的部署機就地 merge 工具（pi05_merge_on_device）。
+    policy 類型由 ckpt 的 config 決定，兩個 server entry point 是同一支 server，只差預設 port。
 
     刻意「不是」ROS 節點 —— 沒有 rclpy 依賴、不開 node、不收發 topic，純 ZMQ。
     收進 colcon 只是為了能用 `ros2 run openarm_server smolvla_policy_server`
@@ -19,7 +20,8 @@
   <license>Apache-2.0</license>
 
   <!-- 沒有 rclpy / sensor_msgs：這支不是 ROS 節點，只借 ros2 run 當啟動器 -->
-  <!-- pip 依賴（thor 映像已裝進系統 python3）：lerobot, torch, opencv-python, pyzmq -->
+  <!-- pip 依賴（thor 映像已裝進系統 python3）：lerobot, torch, opencv-python, pyzmq；
+       pi05_merge_on_device 另需 peft（Dockerfile 已裝，推論本身用不到） -->
 
   <export>
     <build_type>ament_python</build_type>

@@ -3,8 +3,8 @@
 # 內含：ROS 2 Jazzy + 相機/GUI/ZMQ/gRPC + CAN（socketcan）+ torch/lerobot 整套依賴，供
 #   - follower_data_collect_lerobot_gui.py --local（單機錄製）
 #   - dual_arm_leader_follower_bridge_fixed.py（遙操作橋接，走 can0/can1 socketcan）
-#   - openarm_smolvla_deploy/*（SmolVLA 部署 client / 本地 policy server）
-#   - openarm_pi05_deploy/*（pi0.5 VLA 部署 client / 本地 policy server）
+#   - openarm_deploy/*（SmolVLA 與 pi0.5 共用的部署 client）
+#   - openarm_server/*（SmolVLA / pi0.5 policy server + pi0.5 就地 LoRA merge）
 # 使用。CAN 介面 bringup 由 bridge 腳本自己跑 ip link（容器需 --privileged
 # + --network host，run.sh 已設定；can/mttcan 核心模組由 host 載入）。
 #
@@ -85,7 +85,8 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages \
         "torch<2.11" "torchvision<0.26"
 # packaging / numpy 是 apt 裝的（無 RECORD，pip 無法解除安裝），先用 --ignore-installed
 # 蓋新版到 /usr/local（sys.path 優先），lerobot 那步才不會在 Attempting uninstall 炸掉
-# peft：讓部署機能「就地 merge」LoRA adapter（merge_on_device.py），推論本身不需要 peft。
+# peft：讓部署機能「就地 merge」LoRA adapter（ros2 run openarm_server pi05_merge_on_device），
+# 推論本身不需要 peft。
 RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-installed \
         "packaging>=24.2,<26" "numpy>=2,<2.3" \
     && python3 -m pip install --no-cache-dir --break-system-packages \

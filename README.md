@@ -13,9 +13,9 @@ Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機
                                 RTC chunk-blending @20Hz
 ```
 
-本 repo 自帶 **SmolVLA** 的 policy server（`openarm_server` 套件），所以單機部署
-（server 與手臂同一台）不必依賴其他 repo。訓練、資料集離線工具與 pi0.5 的
-LoRA merge／server 留在主專案。
+本 repo 自帶 **SmolVLA 與 pi0.5** 的 policy server（`openarm_server` 套件）以及 pi0.5 的
+部署機就地 LoRA merge，所以單機部署（server 與手臂同一台）不必依賴其他 repo。訓練、
+資料集離線工具與訓練端的 LoRA merge／開環評估留在 `old_main` 分支。
 
 ## 套件
 
@@ -25,7 +25,7 @@ LoRA merge／server 留在主專案。
 | `openarm_data` | 收資料 GUI（單機／雙機／pick-place 拆段）、任務登記表 `TASKS`、raw→LeRobot 轉檔 |
 | `openarm_deploy` | 部署端 ZMQ client（SmolVLA 與 pi0.5 共用），共用 `arm_io.py` |
 | `openarm_bringup` | launch 檔集中地（`teleop.launch.py`、`deploy_smolvla.launch.py`），本身無節點 |
-| `openarm_server` | SmolVLA / pi0.5 推論 server（ZMQ 5555 / 5556）+ `norm_guard`。**非 ROS 節點**，只借 `ros2 run` 當啟動器 |
+| `openarm_server` | SmolVLA / pi0.5 推論 server（ZMQ 5555 / 5556）+ `norm_guard` + pi0.5 就地 LoRA merge。**非 ROS 節點**，只借 `ros2 run` 當啟動器 |
 
 `openarm_server` 是唯一**不含 rclpy** 的套件：它不開 node、不收發 topic，純 ZMQ。
 收進 colcon 只是為了能用 `ros2 run` 啟動，省得記路徑。
@@ -144,8 +144,16 @@ server 不是 ROS 節點，但一樣用 `ros2 run` 起，跟其他東西一致�
 policy 類型由 ckpt 的 config 決定，兩個 entry point 只差預設 port；維度也跟著 ckpt 走
 （雙臂 16 / 右臂-only 8），啟動時會印 `state 維度 = ? ，action 維度 = ?`，對不上就是 ckpt 拿錯。
 
-pi0.5 的 ckpt 若是 LoRA adapter 要**先 merge**（`PI05Policy.from_pretrained` 不吃 adapter），
-merge 工具在 `old_main` 分支的 `openarm_pi05_deploy/merge_lora.py`。
+pi0.5 的 ckpt 若是 LoRA adapter 要**先 merge**（`PI05Policy.from_pretrained` 不吃 adapter）。
+訓練端只上傳 adapter 的話，在部署機就地 merge（映像已含 peft，需 `HF_TOKEN` 與 ~14GB base）：
+
+```bash
+./run.sh ros2 run openarm_server pi05_merge_on_device \
+  --adapter freshpapaa/pi05_openarm_adapter --out ~/checkpoints/pi05_greenpepper
+```
+
+訓練端 merge 完整包上傳的做法（`merge_lora.py`）留在 `old_main` 分支。
+**pi0.5 完整部署流程、gated paligemma、版本釘選與踩雷：`ros2_ws/src/openarm_server/PI05_DEPLOY.md`。**
 
 容器內 lerobot 裝在系統 python3、與 ROS 同一個 python，所以 source 過 ROS 不影響推論。
 
