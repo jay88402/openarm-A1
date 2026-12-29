@@ -13,7 +13,7 @@ Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機
                                 RTC chunk-blending @20Hz
 ```
 
-新電腦或換平台的安裝步驟請看 [`DEPLOY.md`](DEPLOY.md)。
+新電腦或換平台的安裝步驟請看 [`DEPLOY.md`](DEPLOY.md)。各版本改了什麼請看 [`CHANGELOG.md`](CHANGELOG.md)。
 
 本 repo 自帶 **SmolVLA 與 pi0.5** 的 policy server（`openarm_server` 套件）以及 pi0.5 的
 部署機就地 LoRA merge，所以單機部署（server 與手臂同一台）不必依賴其他 repo。訓練、
