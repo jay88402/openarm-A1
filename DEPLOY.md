@@ -1,219 +1,212 @@
-# OpenArm 部署清單（新機器 / 換平台）
+# 部署到新電腦
 
-適用：把遙操作 / 錄製系統裝到一台新電腦上 —— Jetson Thor、Jetson Orin，或一般筆電 / 桌機
-（主機 Ubuntu 22.04 或 24.04 都可以）。
-指令標了 **[主機]** 或 **[容器]**：udev、Docker、CAN 驅動是主機的事，程式全部在容器裡跑。
+適用於 Jetson Thor、Jetson Orin，以及一般筆電或桌機（Ubuntu 22.04 / 24.04）。
+標 **[主機]** 的指令在主機執行，標 **[容器]** 的指令在容器內執行。
 
----
-
-## 0. 先分清楚
-
-| 情境 | 要做的 |
+| 情況 | 要做的步驟 |
 |---|---|
-| 同一組手臂，換一台電腦（或換平台） | 第 1～6 節 |
-| 整套新手臂（新 leader / follower / 夾爪） | 第 1～6 節 **＋ 第 7 節校正**，校正完之前不要讓手臂接合 |
-| 筆電只想看畫面 | 不用 Docker：`sudo apt install python3-tk python3-numpy`，然後在 repo 根目錄 `python3 ros2_ws/src/openarm_teleop/openarm_teleop/openarm_gui.py --demo` |
-| 筆電做測試（可能接 USB-CAN） | 第 1～3 節，然後 `--check` |
+| 同一組手臂，換電腦 | 1～6 |
+| 新的手臂 | 1～7 |
+| 只看 GUI 畫面 | 見「Demo」 |
 
-不管哪個平台，容器內都是 Ubuntu 24.04 + ROS 2 Jazzy + Python 3.12，所以**程式碼不分平台**，
-平台差異只在 `ros2_ws/docker/<平台>/` 的 build / run 腳本裡。
+## Demo
+
+不需要硬體、ROS 或 Docker：
+
+```bash
+sudo apt install python3-tk python3-numpy
+# 在 repo 根目錄執行
+python3 ros2_ws/src/openarm_teleop/openarm_teleop/openarm_gui.py --demo
+```
 
 ---
 
-## 1. 要準備的東西
+## 1. 準備
 
-### A. 程式：clone 這個 repo
+### 程式
 
 ```bash
 # [主機]
 git clone https://github.com/jay88402/openarm-A1.git
-cd openarm-A1 && git checkout v2      # 合併進 main 之後就不用這行
+cd openarm-A1
+git checkout v2      # 合併到 main 之後不需要這行
 ```
 
-repo 結構（只列部署相關）：
+主要目錄：
 
 ```
 openarm-A1/
-├── README.md  DEPLOY.md
-└── ros2_ws/                       ← 容器內的 /workspace
+└── ros2_ws/                       容器內的 /workspace
     ├── docker/
-    │   ├── build.sh  run.sh       ← 入口：自動判斷平台
-    │   ├── platform.sh
-    │   ├── thor/  orin/  pc/      ← 各平台實際的 build / run（Dockerfile 在 thor/）
-    ├── config/                    ← 每台主機的 hardware_map、產生的 udev 規則
+    │   ├── build.sh  run.sh       自動判斷平台
+    │   └── thor/  orin/  pc/      各平台的腳本，Dockerfile 在 thor/
+    ├── config/                    每台主機的硬體設定
     └── src/
-        ├── openarm_teleop/openarm_teleop/   GUI、bridge、夾爪、leader、硬體識別
-        ├── openarm_data/openarm_data/       common.py（任務登記表）、舊錄製流程
-        └── openarm_deploy/ openarm_server/ openarm_bringup/ openarm_interfaces/
+        ├── openarm_teleop/        GUI、bridge、夾爪、leader、硬體識別
+        └── openarm_data/          common.py（任務設定）
 ```
 
-### B. 舊機器主機上的 udev 規則（有就帶，省掉重新辨識）
+### udev 規則
+
+如果舊電腦上已經設定過，可以直接複製到新電腦：
 
 ```bash
-# [主機, 舊機器]
+# [主機, 舊電腦]
 ls /etc/udev/rules.d/ | grep -Ei 'u2d2|ftdi|openarm'
 ```
 
-| 檔案 | 用途 | 可攜性 |
-|---|---|---|
-| `99-u2d2.rules` | `/dev/u2d2_leader`、`/dev/u2d2_gripper` | 用 U2D2 序號比對，直接複製可用 |
-| `99-ftdi-low-latency.rules` | FTDI latency 1ms（leader 延遲的關鍵） | 通用，直接複製 |
-| `99-openarm-can.rules` | CAN 改名 `can_left`/`can_right`（若有做） | 有序號才可攜 |
+| 檔案 | 用途 |
+|---|---|
+| `99-u2d2.rules` | 建立 `/dev/u2d2_leader`、`/dev/u2d2_gripper` |
+| `99-ftdi-low-latency.rules` | 降低 leader 的通訊延遲 |
+| `99-openarm-can.rules` | 把 CAN 介面改名為 `can_left` / `can_right`（有設定才有） |
 
-### C. 硬體對應：已經在 repo 裡
+沒有舊檔案的話，第 4 節會重新產生。
 
-`ros2_ws/config/hardware_map.<主機名稱>.json`，每台電腦一份，跟著 git 走。
-新機器第一次用時還沒有自己那份，會先讀共用的 `hardware_map.json`（如果有）；
-跑過 `identify_hardware --assign / --cameras` 之後就會產生本機專用的那份。記得 commit。
+### 硬體設定檔
 
-### D. 資料（選擇性）
+存在 `ros2_ws/config/hardware_map.<主機名稱>.json`，每台電腦一份。
+新電腦第一次執行第 4 節後會產生，產生後請 commit。
 
-`~/follower_lerobot_dataset/`、`~/follower_raw_episodes/`。只有要在新機器上**續錄同一個資料集**才需要帶。
-論文用的話建議每台機器開自己的 dataset 目錄，事後再合併 —— 不同機器的相機位置、燈光混在同一個資料集裡，事後很難分開。
+### 資料
 
-### E. Docker 映像：每台機器自己 build
+`~/follower_lerobot_dataset/`、`~/follower_raw_episodes/` 只有在新電腦上要接著錄同一個資料集時才需要複製。
 
-映像會烙入「build 的那個帳號」的名稱與 UID/GID，而且 Jetson 是 arm64、筆電通常是 amd64。
-不要用 `docker save` / `load` 搬映像，在新機器上重新 build。
+### Docker 映像
+
+每台電腦都要自己 build，不要從別台複製。
 
 ---
 
-## 2. 主機設定（一次性）
+## 2. 主機設定
 
 ```bash
-# [主機] Docker（免 sudo）
-sudo usermod -aG docker $USER      # 之後登出再登入
+# [主機] 安裝 Docker 後，讓目前帳號不用 sudo 就能使用
+sudo usermod -aG docker $USER      # 重新登入後生效
 docker run --rm hello-world
 
-# [主機, 只有 pc 平台且要用 NVIDIA 顯卡] 安裝 nvidia-container-toolkit，
-#   沒裝也能跑，只是不掛 GPU。Jetson 不用做這步。
-
-# [主機] udev 規則（從舊機器帶來的）
+# [主機] 安裝 udev 規則
 sudo cp 99-u2d2.rules 99-ftdi-low-latency.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
-ls -l /dev/u2d2_*                  # 拔插兩條 U2D2 後確認
+ls -l /dev/u2d2_*                  # 重新插拔 U2D2 後確認
 
-# [主機] CAN 轉接器有被核心認到
+# [主機] 確認看得到 CAN 介面
 ip -br link | grep -i can
-# 看不到時：candleLight / gs_usb 類轉接器 → sudo modprobe gs_usb
+# 看不到時試試：sudo modprobe gs_usb
 ```
 
-沒有舊規則可帶 → 先跳到第 4 節在容器裡辨識，它會把規則寫到 `ros2_ws/config/`，再回主機安裝。
+筆電或桌機要使用 NVIDIA 顯卡時，需要另外安裝 nvidia-container-toolkit。Jetson 不需要。
 
-**筆電（Ubuntu 24.04）**：預設是 Wayland，tkinter 會走 XWayland。開不出視窗時在主機上確認 `echo $DISPLAY` 有值。
+Ubuntu 24.04 筆電如果開不出 GUI 視窗，在主機上確認 `echo $DISPLAY` 有值。
 
 ---
 
-## 3. 建置與啟動
+## 3. Build 與啟動
 
 ```bash
-# [主機]  不要加 sudo（build.sh 會擋）
+# [主機] 不要加 sudo
 cd openarm-A1/ros2_ws/docker
-./build.sh          # 自動判斷 thor / orin / pc；判斷錯就 PLATFORM=orin ./build.sh
+./build.sh               # 平台判斷錯誤時：PLATFORM=orin ./build.sh
 ./run.sh
 
-# [容器]（/workspace = ros2_ws）
-colcon build --symlink-install     # 一次就好，install/ 會留在主機上
-source install/setup.bash          # 之後新開的終端會自動 source
+# [容器]
+colcon build --symlink-install     # 只需要做一次
+source install/setup.bash
 ros2 run openarm_teleop openarm_gui --check
 ```
 
-`--check` 會列出：三個節點腳本的實際路徑、CAN 對應、lerobot / PyAV 是否存在、
-哪些影像編碼器在這台機器上真的能用（Jetson 容器裡 `hevc_nvenc` 會是 ✗，存檔時自動退回 `h264`）。
+`--check` 會列出節點程式的位置、CAN 對應、lerobot 是否安裝，以及可以使用的影像編碼器。
 
-不想 build 的話，所有指令都能改成直接跑原始碼：
-`python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --check`
+不 build 也可以直接執行原始碼：`python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --check`
 
-**環境變數放哪裡**：`run.sh` 不會把主機的環境變數轉進容器。
-`PLATFORM`、`OPENARM_GPU`、`ROS_*`、`HF_TOKEN` 是給主機腳本看的，寫在 `./run.sh` 前面；
-`OPENARM_TASK`、`OPENARM_CMD_TIMEOUT`、`OPENARM_VCODEC`、`GRIPPER_*` 是給容器內程式看的，
-要寫成 `./run.sh env VAR=值 指令`，或在容器 shell 裡 `export`。寫錯位置不會報錯，只是沒生效。
+**環境變數**：`run.sh` 不會把主機的環境變數帶進容器。
 
-**ROS 隔離**：`run.sh` 預設 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。
-多台手臂機在同一個區網時，不隔離的話 A 機 leader 的 `/arm_command` 會被 B 機的 bridge 收到。這個預設不要拿掉。
+- `PLATFORM`、`OPENARM_GPU`、`ROS_*`、`HF_TOKEN` 寫在 `./run.sh` 前面。
+- `OPENARM_TASK`、`OPENARM_CMD_TIMEOUT`、`OPENARM_VCODEC`、`GRIPPER_*` 要寫成
+  `./run.sh env 變數=值 指令`，或在容器內用 `export`。
+
+**ROS**：`run.sh` 預設只在本機通訊，同一網路上的其他手臂機收不到這台的指令。請保留這個設定。
 
 ---
 
-## 4. 硬體識別（容器內）
+## 4. 硬體識別
 
 ```bash
 # [容器]
-ros2 run openarm_teleop identify_hardware             # CAN 轉接器、相機有沒有唯一序號
-ros2 run openarm_teleop identify_hardware --assign    # CAN：拔插法指認左右
-ros2 run openarm_teleop identify_hardware --cameras   # 相機：遮擋法指認三台
-ros2 run openarm_teleop identify_hardware --check     # 確認對應可攜
+ros2 run openarm_teleop identify_hardware             # 查看 CAN 和相機
+ros2 run openarm_teleop identify_hardware --assign    # 設定左右 CAN（依指示拔插）
+ros2 run openarm_teleop identify_hardware --cameras   # 設定三台相機（依指示遮住鏡頭）
+ros2 run openarm_teleop identify_hardware --check     # 檢查設定
 ```
 
-結果寫到 `ros2_ws/config/hardware_map.<主機名稱>.json`，回主機 `git add` 並 commit。
+設定會存到 `ros2_ws/config/`，回到主機 commit。
 
-**相機接線**：這款相機（0c45:6368）不論解析度都佔滿 USB 頻寬，三台共用同一條 hub 上行時第三台會讀不到影格。
-兩台夾爪相機可以接同一顆 hub，側面相機要接另一個主機埠。
+**相機接法**：三台相機不能接在同一個 hub 上，第三台會沒有畫面。兩台夾爪相機可以共用一個 hub，側面相機接另一個 USB 埠。
 
-沒帶 udev 規則的話：
+沒有 udev 規則時：
 
 ```bash
-# [容器] 辨識兩顆 U2D2，規則寫到 ros2_ws/config/99-u2d2.rules
+# [容器] 產生規則，檔案會寫到 ros2_ws/config/99-u2d2.rules
 ros2 run openarm_teleop setup_u2d2_udev
-# [主機] 照它印出的三行指令安裝，然後拔插 U2D2
+# [主機] 依畫面上的指令安裝，再重新插拔 U2D2
 ```
 
 ---
 
 ## 5. 第一次上機
 
-1. `ros2 run openarm_teleop openarm_gui --demo`：確認視窗、字型、版面正常。
-2. **follower 馬達電源先不要開**，只開 leader 與控制電腦：
-   `ros2 run openarm_teleop openarm_gui --task <任務>`，做 ① 連接 leader、② 零位確認。
-   零位表 16 顆都要有數字（顯示「未偵測」代表沒讀到，不是在 0°）。
-3. 開 follower 電源 → ③ CAN 啟動 → ④ CAN 連接（14 顆致能、夾爪雙側就緒）。
-4. ⑤ 啟動遙操作前，人站在急停旁。接合後**每個關節慢慢單獨動一次**，確認 follower 是同一側、同一方向。
-   左右顛倒 → 第 4 節 CAN 對應錯了；方向反了 → 第 7 節。
-5. 測一次緊急停止：按 ESC → 手臂應停在原地，按鈕顯示「已停止（已確認）」。
-   再測一次實體 E-STOP 斷電 → 送電 → 「復歸手臂」→「解除」→ 重跑 ⑤。
-6. 頂列「控制迴圈」燈要是綠的（約 100/100Hz）。
+1. 執行 `ros2 run openarm_teleop openarm_gui --demo`，確認視窗正常。
+2. 先不要開 follower 的馬達電源。執行 `ros2 run openarm_teleop openarm_gui --task <任務>`，完成 ① 和 ②。
+   零位表的 16 顆都要有數字，顯示「未偵測」表示沒有讀到。
+3. 打開 follower 電源，完成 ③ 和 ④。手臂 14 顆要全部致能，兩個夾爪都要就緒。
+4. 按 ⑤ 之前，請有人站在急停旁邊。接合後一次只動一個關節，確認 follower 的左右和方向都正確。
+   左右相反：回第 4 節重新設定 CAN。方向相反：看第 7 節。
+5. 測試緊急停止：按 ESC，手臂要停在原地，按鈕顯示「已停止（已確認）」。
+   再測試實體 E-STOP：斷電、送電、按「復歸手臂」、按「解除」，再按一次 ⑤。
+6. 上方的「控制迴圈」應該是綠色，約 100/100Hz。
 
 ---
 
-## 6. 錄正式資料前
+## 6. 錄資料前
 
-- [ ] 夾爪過載門檻量過（`GRIPPER_LOAD_THRESHOLD`，預設 350 是估的）：夾住實際物件看錄製頁的夾爪負載，取 60～80%。
-      量好之後啟動 GUI 時帶進去（GUI 啟動的 gripper_node 會繼承這個環境變數）：
+- [ ] 量夾爪的過載門檻。夾住實際要用的物品，看錄製頁的夾爪負載，門檻設為該值的 60～80%。
+      預設 350 沒有量過。設定方式：
       `./run.sh env GRIPPER_LOAD_THRESHOLD=420 ros2 run openarm_teleop openarm_gui --task med_bottle`
-- [ ] 試錄一集短的，儲存後看 log 的 `[writer] 影像編碼器：…`，確認實際用了哪個編碼器、沒有寫入失敗。
-- [ ] 狀態列確認「力矩記錄 ON / PWM… / 門檻…」是這次實驗要的那一組。
+- [ ] 先錄一段短的。存檔後看 log 中的 `[writer] 影像編碼器：…`，確認沒有寫入失敗。
+- [ ] 確認錄製頁上方的「力矩記錄 / PWM / 門檻」是這次實驗要用的設定。
 
 ---
 
-## 7. 整套新手臂才需要：逐項校正
+## 7. 新的手臂
 
-這些值是**跟著硬體走**的，舊機器的數字不能直接沿用。改完一項就實測一項。
-檔案都在 `ros2_ws/src/openarm_teleop/openarm_teleop/`。
+以下數值依手臂而不同，舊的數值不能直接使用。每改一項就測試一次。
+檔案在 `ros2_ws/src/openarm_teleop/openarm_teleop/`。
 
-| 檔案 | 項目 | 怎麼驗 |
+| 檔案 | 項目 | 測試方式 |
 |---|---|---|
-| `leader_publisher.py` | `MOTOR_CONFIG` 的 `direction` | 接合後 leader 每個關節單獨動，follower 對應關節要同方向 |
-| `bridge.py` | `FOLLOWER_ARM_CONFIG` 馬達型號、CAN ID | ④ 能全部致能 |
-| `bridge.py` | `JOINT_LIMITS_DEG` | 每關節慢推到機構極限前，確認會先被擋住 |
-| `bridge.py` | `JOINT_MAPPING_SCALE` | leader 轉 30°，follower 轉的角度符合預期 |
-| `bridge.py` | `FOLLOWER_GAINS` | 進 HOLD 後追隨誤差欄接近 0（撐得住重力） |
-| `gripper_node.py` | `*_LEADER_GRIPPER_RANGE_RAD`、`*_GRIPPER_RANGE_DEG` | 扳機全放／全壓，夾爪全開／全合且不頂死；需要時先用 `gripper_set_zero` 校零 |
+| `leader_publisher.py` | `MOTOR_CONFIG` 的 `direction` | 一次動一個 leader 關節，follower 要同方向 |
+| `bridge.py` | `FOLLOWER_ARM_CONFIG`（馬達型號、CAN ID） | ④ 可以全部致能 |
+| `bridge.py` | `JOINT_LIMITS_DEG` | 每個關節慢慢推到極限，要在撞到之前停住 |
+| `bridge.py` | `JOINT_MAPPING_SCALE` | leader 轉 30°，follower 轉的角度正確 |
+| `bridge.py` | `FOLLOWER_GAINS` | 停住不動時，追隨誤差接近 0 |
+| `gripper_node.py` | `*_LEADER_GRIPPER_RANGE_RAD`、`*_GRIPPER_RANGE_DEG` | 扳機全放、全壓時，夾爪全開、全合且不頂住；需要時先用 `gripper_set_zero` |
 | `gripper_node.py` | `GRIPPER_PWM_LIMIT`、`GRIPPER_LOAD_THRESHOLD` | 同第 6 節 |
 
 ---
 
-## 常見卡點
+## 常見問題
 
-| 症狀 | 原因 / 處理 |
+| 狀況 | 處理方式 |
 |---|---|
-| `ModuleNotFoundError: can` / `rclpy` | 在主機上跑了，要進容器（`./run.sh`） |
-| `./run.sh` 秒退 | 平台判斷錯（例如 Orin 被當成 Thor 掛了 nvidia runtime）→ `PLATFORM=orin ./run.sh` |
-| `ros2 run` 找不到 `openarm_*` | 容器內 `cd /workspace && colcon build --symlink-install` |
-| ① 掃不到馬達 | `/dev/u2d2_leader` 不存在 → udev 規則沒裝在主機 |
-| ③ 某個 CAN 不存在 | 轉接器沒被核心認到（第 2 節），或對應表解不開而退回預設 can4/can5 → `--assign` |
-| 動右手、左手在動 | CAN 左右對應反了 → `identify_hardware --assign` |
-| 某台相機黑畫面 / 讀不到 | 三台擠在同一條 hub 上行（第 4 節接線） |
-| 存檔失敗、episode 遺失 | 看 `--check` 的編碼器欄；可直接 `./run.sh env OPENARM_VCODEC=h264 ros2 run openarm_teleop openarm_gui ...` |
-| 設了環境變數卻沒效果 | 寫在 `./run.sh` 前面了，要改成 `./run.sh env VAR=值 指令`（第 3 節） |
-| 拉了 v2 之後 `ros2 run` 找不到套件 | 舊映像的 entrypoint 路徑錯 → 重新 `./build.sh`，或手動 `source /workspace/install/setup.bash` |
-| 檔案在主機上變成 root 的 | `build.sh` 用 sudo 跑過 → 不加 sudo 重新 build |
-| 筆電開不出 GUI 視窗 | 主機 `DISPLAY` 沒設（Wayland 要有 XWayland） |
+| `ModuleNotFoundError: can` 或 `rclpy` | 在主機上執行了，先用 `./run.sh` 進入容器 |
+| `./run.sh` 執行後馬上結束 | 平台判斷錯誤，改用 `PLATFORM=orin ./run.sh` |
+| `ros2 run` 找不到 `openarm_*` | 在容器內執行 `cd /workspace && colcon build --symlink-install` |
+| 從舊版更新後 `ros2 run` 找不到套件 | 重新執行 `./build.sh`，或在容器內 `source /workspace/install/setup.bash` |
+| ① 找不到馬達 | 主機沒有 `/dev/u2d2_leader`，udev 規則沒有安裝 |
+| ③ 找不到 CAN 介面 | 主機看不到 CAN（第 2 節），或還沒執行 `identify_hardware --assign` |
+| 動右手時左手在動 | 執行 `identify_hardware --assign` |
+| 某台相機沒有畫面 | 三台相機接在同一個 hub，側面相機改接另一個 USB 埠 |
+| 存檔失敗 | 看 `--check` 的編碼器結果，或用 `./run.sh env OPENARM_VCODEC=h264 ros2 run openarm_teleop openarm_gui ...` |
+| 環境變數沒有作用 | 寫在 `./run.sh` 前面了，改成 `./run.sh env 變數=值 指令` |
+| 主機上的檔案變成 root 的 | 用 sudo 執行過 `build.sh`，不加 sudo 重新 build |
+| 筆電開不出 GUI 視窗 | 主機的 `DISPLAY` 沒有設定 |
