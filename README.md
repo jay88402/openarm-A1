@@ -13,6 +13,9 @@ Follower 雙臂 + 夾爪（bridge 驅動）+ USB 相機
                                 RTC chunk-blending @20Hz
 ```
 
+> **換新電腦 / 換平台部署 → 看 [`DEPLOY.md`](DEPLOY.md)**（Thor、Orin、一般筆電桌機都適用）。
+> 只想先看 GUI 長什麼樣子 → 見下方「只看畫面（demo）」，不用 build 容器。
+
 本 repo 自帶 **SmolVLA 與 pi0.5** 的 policy server（`openarm_server` 套件）以及 pi0.5 的
 部署機就地 LoRA merge，所以單機部署（server 與手臂同一台）不必依賴其他 repo。訓練、
 資料集離線工具與訓練端的 LoRA merge／開環評估留在 `old_main` 分支。
@@ -73,6 +76,15 @@ Orin 只跑 client。
   檔案（錄製資料、`colcon build` 產物、HF 快取）在主機上直接就是你的，可以直接編輯／刪除。
   容器內要 root 就用 `sudo`（已設 NOPASSWD）。**換一台主機或換帳號要重新 `./build.sh`。**（`build.sh` 會擋 `sudo`：用 sudo build 會讓容器內使用者變成 root。）
 - CAN（`can0`/`can1`）靠 `--network host --privileged` 直通；bringup 由 bridge 節點自己做。
+- **環境變數放哪裡（很容易踩）**：`run.sh` **不會**把主機的環境變數轉進容器。
+  - 給 run／build 腳本看的，寫在 `./run.sh` 前面：`PLATFORM`、`OPENARM_GPU`、`ROS_DOMAIN_ID`、
+    `ROS_AUTOMATIC_DISCOVERY_RANGE`、`HF_TOKEN`。例：`PLATFORM=pc ./run.sh`
+  - 給容器內程式看的，要用 `env` 前綴或在容器的 shell 裡 `export`：`OPENARM_TASK`、
+    `OPENARM_CMD_TIMEOUT`、`OPENARM_VCODEC`、`GRIPPER_PWM_LIMIT`、`GRIPPER_LOAD_THRESHOLD`、
+    `GRIPPER_OC_PROTECT`。例：`./run.sh env OPENARM_VCODEC=h264 ros2 run openarm_teleop openarm_gui ...`
+  - 寫錯位置不會報錯，設定就是靜靜地沒生效。
+- **已經在用舊映像的機器**：拉了 v2 之後要重新 `./build.sh` 一次（entrypoint 的 overlay 路徑修正
+  是烙在映像裡的）。不重 build 也能用，只是每個新終端要自己 `source /workspace/install/setup.bash`。
 - **HF_TOKEN**：pi0.5 需要（gated paligemma），進容器前先 `export HF_TOKEN=hf_...`。
   SmolVLA 與純錄資料用不到。**token 一律走環境變數，不要寫進任何檔案。**
 
@@ -102,9 +114,22 @@ v2 的程式也能**不 build、直接用 python3 跑原始碼**（`openarm_gui.
 ./run.sh python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --task med_bottle
 # 先檢查環境（節點腳本、CAN 對應、lerobot、可用的影像編碼器）：
 ./run.sh python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --check
-# 不碰硬體、不需 ROS，只看畫面：
-./run.sh python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --demo
 ```
+
+### 只看畫面（demo）
+
+不碰硬體、不需要 ROS、**也不需要 build 容器**。任何一台 Ubuntu（22.04 / 24.04）都可以：
+
+```bash
+# [主機] 一次性
+sudo apt install python3-tk python3-numpy
+# [主機] 在 repo 根目錄
+python3 ros2_ws/src/openarm_teleop/openarm_teleop/openarm_gui.py --demo   # 主控 GUI（兩頁式流程）
+python3 ros2_ws/src/openarm_teleop/openarm_teleop/bridge_gui.py           # bridge 除錯 GUI
+```
+
+主控 GUI 的 demo 會模擬五個連接步驟（零位確認故意讓兩顆超出容差，要按「把目前姿態設為零點」才過）、
+錄製頁、緊急停止、斷電復歸。容器已經 build 好的話也可以 `./run.sh python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --demo`。
 
 第一頁依序解鎖：① 連接 leader → ② 零位確認 → ③ CAN 啟動 → ④ CAN 連接 → ⑤ 啟動遙操作，
 前一步沒過下一步按不下去；五步全綠才解鎖第二頁的錄製。GUI 自己 spawn leader（headless）、
@@ -213,7 +238,13 @@ pi0.5 的 ckpt 若是 LoRA adapter 要**先 merge**（`PI05Policy.from_pretraine
 
 ⚠ v2 的 bridge 對指令中斷比較嚴格：`/arm_command` 超過 0.3 秒沒更新就退回 HOLD，
 之後要等指令與手臂姿態對齊（±15°）才重新接合。推論偶爾卡頓時部署會中途停下，
-需要放寬就加 `OPENARM_CMD_TIMEOUT=1.0`（環境變數，不必改程式）。**第一次用 v2 bridge 部署請先 dry-run。**
+需要放寬就用環境變數（不必改程式；注意要放在 `env` 後面，見上方「環境變數放哪裡」）：
+
+```bash
+./run.sh env OPENARM_CMD_TIMEOUT=1.0 ros2 launch openarm_bringup deploy_smolvla.launch.py server:=127.0.0.1:5555 task:="..."
+```
+
+**第一次用 v2 bridge 部署請先 dry-run。**
 
 終端 2 —— bridge + 夾爪 + client 一次起（leader 發布器「不要」跑）：
 
@@ -275,8 +306,10 @@ HOLD 時 `p` 放置 / `r` 重夾 / `q` 回選單，PICK 時 `h` 手動強制 HOL
 | `ros2 run` 找不到 `openarm_*` | overlay 沒 build | `cd /workspace && colcon build --symlink-install` |
 | 動右手、follower 左手在動 | CAN 編號開機後對調 | `identify_hardware --assign` |
 | 某台相機讀不到影格 | 三台相機擠在同一條 hub 上行 | side 改接另一個主機埠 |
-| 錄完存檔失敗 | 容器內沒有 NVENC，`hevc_nvenc` 不能用 | 已自動退回 `h264`；`--check` 會列出可用編碼器，也可 `OPENARM_VCODEC=h264` |
-| 部署中途停下、等待對位 | v2 bridge 指令逾時 0.3 秒 | `OPENARM_CMD_TIMEOUT=1.0` |
+| 錄完存檔失敗 | 容器內沒有 NVENC，`hevc_nvenc` 不能用 | 已自動退回 `h264`；`--check` 會列出可用編碼器，也可 `./run.sh env OPENARM_VCODEC=h264 ...` |
+| 部署中途停下、等待對位 | v2 bridge 指令逾時 0.3 秒 | `./run.sh env OPENARM_CMD_TIMEOUT=1.0 ros2 launch ...` |
+| 設了環境變數卻沒效果 | 寫在 `./run.sh` 前面，`run.sh` 不轉發給容器 | 改成 `./run.sh env VAR=值 指令`，或在容器 shell 裡 `export` |
+| `--demo` 說缺 tkinter | 主機沒裝 | `sudo apt install python3-tk python3-numpy` |
 | `ModuleNotFoundError: can` / `rclpy` | 在主機上跑了 | 進容器（`./run.sh`） |
 | 容器寫出的檔案在主機上是 root 的 | 用 sudo 跑過 build.sh | 不加 sudo 重新 build |
 | 相機抓不到 | Jetson 的 `/dev/v4l/by-path` 與開發機不同 | 改 `openarm_deploy/arm_io.py` 的 `Cfg.USB_CAMERAS` |

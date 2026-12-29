@@ -69,20 +69,26 @@ import time
 #   traceback，修完再跑又撞下一個 —— 一次列完才對。
 #   用 find_spec 只探測不載入，探測本身不會失敗。
 
-_DEPS = (
+# demo 只需要前兩項：在一台什麼都沒裝的筆電上，
+#   sudo apt install python3-tk python3-numpy
+# 就能直接看畫面，不必先 build 好幾 GB 的容器。
+_DEMO_DEPS = (
     ('tkinter', 'GUI 本體', 'sudo apt install python3-tk'),
-    ('numpy', '資料處理', 'pip3 install numpy'),
-    ('cv2', '相機擷取', 'pip3 install opencv-python'),
-    ('PIL', '相機預覽', 'pip3 install pillow'),
+    ('numpy', '資料處理', 'sudo apt install python3-numpy'),
+)
+_DEPS = _DEMO_DEPS + (
+    ('cv2', '相機擷取', 'sudo apt install python3-opencv'),
+    ('PIL', '相機預覽', 'sudo apt install python3-pil python3-pil.imagetk'),
 )
 _ROS_DEPS = (
     ('rclpy', 'ROS 2 介面', 'source /opt/ros/jazzy/setup.bash'),
 )
 
 
-def _missing_modules(include_ros=True):
+def _missing_modules(include_ros=True, demo=False):
     out = []
-    for name, why, fix in _DEPS + (_ROS_DEPS if include_ros else ()):
+    deps = _DEMO_DEPS if demo else (_DEPS + (_ROS_DEPS if include_ros else ()))
+    for name, why, fix in deps:
         try:
             found = importlib.util.find_spec(name) is not None
         except (ImportError, ValueError):
@@ -94,13 +100,17 @@ def _missing_modules(include_ros=True):
 
 if __name__ == '__main__':
     _demo_mode = '--demo' in sys.argv
-    _miss = _missing_modules(include_ros=not _demo_mode)
+    _miss = _missing_modules(include_ros=not _demo_mode, demo=_demo_mode)
     if _miss:
         print('✗ 缺少必要套件：')
         for name, why, fix in _miss:
             print(f'  • {name:<10} （{why}）   → {fix}')
-        print('\n這些在 openarm-orin 映像裡都有，'
-              '出現這個訊息通常代表你是在主機上跑，不是在容器裡。')
+        if _demo_mode:
+            print('\n--demo 只需要上面這些，裝完就能在主機上直接跑，不必進容器。')
+        else:
+            print('\n這些在 openarm 容器映像（thor / orin / pc）裡都有，'
+                  '出現這個訊息通常代表你是在主機上跑，不是在容器裡。'
+                  '\n只想看畫面的話改用 --demo。')
         sys.exit(1)
 
 import tkinter as tk

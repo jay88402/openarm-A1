@@ -12,7 +12,8 @@
 |---|---|
 | 同一組手臂，換一台電腦（或換平台） | 第 1～6 節 |
 | 整套新手臂（新 leader / follower / 夾爪） | 第 1～6 節 **＋ 第 7 節校正**，校正完之前不要讓手臂接合 |
-| 筆電只做測試（沒接手臂） | 第 1～3 節，然後 `--demo` / `--check` |
+| 筆電只想看畫面 | 不用 Docker：`sudo apt install python3-tk python3-numpy`，然後在 repo 根目錄 `python3 ros2_ws/src/openarm_teleop/openarm_teleop/openarm_gui.py --demo` |
+| 筆電做測試（可能接 USB-CAN） | 第 1～3 節，然後 `--check` |
 
 不管哪個平台，容器內都是 Ubuntu 24.04 + ROS 2 Jazzy + Python 3.12，所以**程式碼不分平台**，
 平台差異只在 `ros2_ws/docker/<平台>/` 的 build / run 腳本裡。
@@ -123,6 +124,11 @@ ros2 run openarm_teleop openarm_gui --check
 不想 build 的話，所有指令都能改成直接跑原始碼：
 `python3 src/openarm_teleop/openarm_teleop/openarm_gui.py --check`
 
+**環境變數放哪裡**：`run.sh` 不會把主機的環境變數轉進容器。
+`PLATFORM`、`OPENARM_GPU`、`ROS_*`、`HF_TOKEN` 是給主機腳本看的，寫在 `./run.sh` 前面；
+`OPENARM_TASK`、`OPENARM_CMD_TIMEOUT`、`OPENARM_VCODEC`、`GRIPPER_*` 是給容器內程式看的，
+要寫成 `./run.sh env VAR=值 指令`，或在容器 shell 裡 `export`。寫錯位置不會報錯，只是沒生效。
+
 **ROS 隔離**：`run.sh` 預設 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`。
 多台手臂機在同一個區網時，不隔離的話 A 機 leader 的 `/arm_command` 會被 B 機的 bridge 收到。這個預設不要拿掉。
 
@@ -171,6 +177,8 @@ ros2 run openarm_teleop setup_u2d2_udev
 ## 6. 錄正式資料前
 
 - [ ] 夾爪過載門檻量過（`GRIPPER_LOAD_THRESHOLD`，預設 350 是估的）：夾住實際物件看錄製頁的夾爪負載，取 60～80%。
+      量好之後啟動 GUI 時帶進去（GUI 啟動的 gripper_node 會繼承這個環境變數）：
+      `./run.sh env GRIPPER_LOAD_THRESHOLD=420 ros2 run openarm_teleop openarm_gui --task med_bottle`
 - [ ] 試錄一集短的，儲存後看 log 的 `[writer] 影像編碼器：…`，確認實際用了哪個編碼器、沒有寫入失敗。
 - [ ] 狀態列確認「力矩記錄 ON / PWM… / 門檻…」是這次實驗要的那一組。
 
@@ -204,6 +212,8 @@ ros2 run openarm_teleop setup_u2d2_udev
 | ③ 某個 CAN 不存在 | 轉接器沒被核心認到（第 2 節），或對應表解不開而退回預設 can4/can5 → `--assign` |
 | 動右手、左手在動 | CAN 左右對應反了 → `identify_hardware --assign` |
 | 某台相機黑畫面 / 讀不到 | 三台擠在同一條 hub 上行（第 4 節接線） |
-| 存檔失敗、episode 遺失 | 看 `--check` 的編碼器欄；可直接 `export OPENARM_VCODEC=h264` |
+| 存檔失敗、episode 遺失 | 看 `--check` 的編碼器欄；可直接 `./run.sh env OPENARM_VCODEC=h264 ros2 run openarm_teleop openarm_gui ...` |
+| 設了環境變數卻沒效果 | 寫在 `./run.sh` 前面了，要改成 `./run.sh env VAR=值 指令`（第 3 節） |
+| 拉了 v2 之後 `ros2 run` 找不到套件 | 舊映像的 entrypoint 路徑錯 → 重新 `./build.sh`，或手動 `source /workspace/install/setup.bash` |
 | 檔案在主機上變成 root 的 | `build.sh` 用 sudo 跑過 → 不加 sudo 重新 build |
 | 筆電開不出 GUI 視窗 | 主機 `DISPLAY` 沒設（Wayland 要有 XWayland） |

@@ -12,7 +12,8 @@ setup(
         ('share/' + package_name, ['package.xml']),
     ],
     install_requires=['setuptools'],
-    zip_safe=True,
+    # GUI 會用檔案路徑啟動同目錄的 bridge.py 等節點，套件必須以一般目錄安裝，不能壓成 zip
+    zip_safe=False,
     maintainer='hungyu',
     maintainer_email='doubleradiate@gmail.com',
     description='OpenArm 雙臂遙操作：leader 發布、leader→follower bridge、夾爪節點。',
