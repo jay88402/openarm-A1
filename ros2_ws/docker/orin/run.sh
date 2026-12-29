@@ -25,13 +25,20 @@
 # CAN（遙操作）：can0/can1 是網路介面，靠 --network host + --privileged 直通，
 # bringup（ip link set ... bitrate 1000000）由 bridge 節點自己做，不用先設。
 #
+# ROS 隔離：容器用 --network host，若同一個區網有兩台手臂機、又都用 domain 0，
+# 兩邊的 ROS topic 會互通 —— A 機的 leader 發的 /arm_command 會被 B 機的 bridge 收到，
+# A 機 GUI 的 /estop 也會影響 B 機。所以預設只在本機探索（ROS_AUTOMATIC_DISCOVERY_RANGE
+# =LOCALHOST，Jazzy 起支援）。本系統的 ROS 通訊全在同一台機器內；跨機的 policy server
+# 走 ZMQ，不受影響。真的需要跨機看 topic 時：
+#   ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET ROS_DOMAIN_ID=<每台不同> ./run.sh
+#
 # 檔案權限：容器內以「跟主機同 UID/GID 的使用者」執行（映像 build 時就綁好），
 # bind mount 寫出的檔案在主機上直接就是你的，不需 chown。需要 root 的動作
 # （CAN bringup、apt/pip）在容器內用 sudo，已設 NOPASSWD。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 祖父級目錄：docker/orin/ 往上兩層 = ros2_ws 的上一層（openarm repo 根目錄）
+# docker/orin/ 往上兩層 = ros2_ws/（docker 在 ros2_ws 裡面）→ 容器內 /workspace
 WORKSPACE_SRC="$(realpath "${SCRIPT_DIR}/../..")"
 
 IMAGE_TAG="${IMAGE_TAG:-openarm-orin:latest}"
@@ -41,6 +48,8 @@ CONTAINER_HOME="/home/$(id -un)"
 # 資料目錄（不存在先建，避免 docker 以 root 幫忙建）
 RAW_DIR="${HOME}/follower_raw_episodes"
 DATASET_DIR="${HOME}/follower_lerobot_dataset"
+# 每台主機一份的 hardware_map / udev 規則（identify_hardware、setup_u2d2_udev 寫這裡）
+mkdir -p "${WORKSPACE_SRC}/config"
 mkdir -p "${RAW_DIR}" "${DATASET_DIR}"
 
 if ! docker image inspect "${IMAGE_TAG}" >/dev/null 2>&1; then
@@ -72,6 +81,8 @@ exec docker run -it --rm \
     -v /dev:/dev \
     -e DISPLAY="${DISPLAY:-:0}" \
     -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" \
+    -e ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}" \
+    -e OPENARM_CONFIG_DIR=/workspace/config \
     -v /tmp/.X11-unix:/tmp/.X11-unix \
     -v "${WORKSPACE_SRC}":/workspace \
     -v "${RAW_DIR}":"${CONTAINER_HOME}/follower_raw_episodes" \

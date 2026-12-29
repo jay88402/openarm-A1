@@ -24,6 +24,15 @@ THOR_DIR="$(realpath "${SCRIPT_DIR}/../thor")"
 IMAGE_TAG="${IMAGE_TAG:-openarm-orin:latest}"
 BASE_IMAGE="${BASE_IMAGE:-ubuntu:24.04}"
 
+# 不要用 sudo 跑：映像會把「執行 build 的使用者」烙成容器內使用者，
+# sudo 會變成 root（UID 0）→ 容器寫出的資料在主機上全是 root:root。
+# 要免 sudo 用 docker：sudo usermod -aG docker $USER 後重新登入。
+if [ "$(id -u)" -eq 0 ]; then
+    echo "✗ 請不要用 sudo / root 執行 build.sh（容器內使用者會變成 root）。" >&2
+    echo "  改用：sudo usermod -aG docker \$USER，重新登入後直接 ./build.sh" >&2
+    exit 1
+fi
+
 if [ ! -f "${THOR_DIR}/Dockerfile" ]; then
     echo "✗ 找不到 ${THOR_DIR}/Dockerfile（本腳本共用 thor 的 Dockerfile）" >&2
     exit 1

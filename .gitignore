@@ -41,3 +41,8 @@ ros2_ws/log/
 .claude/
 start
 task.txt
+
+# 編輯器暫存檔（docker/thor/.run.sh.swp 曾被誤 commit）
+*.swp
+*.swo
+*~

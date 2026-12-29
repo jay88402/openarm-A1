@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
 """
+⚠ 型號務必寫對：夾爪是 XL430-W250-T，不是 XL330。
+
+   兩者的控制表不同，而且差在最要命的地方：
+     XL330 : addr 38 = Current Limit (mA),  addr 126 = Present Current (mA)
+     XL430 : addr 38 = 不存在,              addr 126 = Present Load (0.1%)
+   XL430 連 Current Control Mode 都沒有 —— 它沒有電流感測硬體。
+
+   本檔早期誤寫 XL330，gripper_node.py 就照著設了 ADDR_CURRENT_LIMIT=38，
+   結果那個「電流上限」從來沒有生效過，而且過載門檻也拿錯了量綱。
+   文件上的型號名不是註解，是會被人照抄去寫暫存器位址的。
+
 setup_u2d2_udev.py - 自動辨識並設定 U2D2 udev rule
 
 做的事：
   1. 掃描所有 /dev/ttyUSB* 裝置
   2. 取得每顆 U2D2 的 serial number
   3. 對每顆嘗試 leader（Protocol 1.0 @ 1Mbps, 16 顆 MX）和
-     夾爪（Protocol 2.0 @ 115200, 2 顆 XL330）辨識
+     夾爪（Protocol 2.0 @ 115200, 2 顆 XL430-W250-T）辨識
   4. 產生 udev rule 並安裝
   5. reload + trigger
 
@@ -16,7 +27,26 @@ setup_u2d2_udev.py - 自動辨識並設定 U2D2 udev rule
 
 使用：
   python3 setup_u2d2_udev.py
+
+★ 在容器裡跑也可以（容器有 dynamixel-sdk，主機通常沒有），但 udev 規則是「主機」的
+  設定：容器裡的 /etc/udev 寫了也沒用，udevadm reload 也碰不到主機的 udevd。
+  所以偵測到在容器內時，規則只會寫到本檔旁邊的 99-u2d2.rules（repo 是 bind mount，
+  主機看得到），再由你在主機上執行印出來的那三行指令安裝。
+
+  規則是用 U2D2 的 USB 序號比對的，跟插哪個孔、哪台電腦無關 —— 換新機器時直接
+  把舊機器的 /etc/udev/rules.d/99-u2d2.rules 複製過去也行，不必重跑本工具。
 """
+
+# ── 同目錄模組的匯入 ────────────────────────────────────────────────────
+# 同一份檔案要能用三種方式執行：ros2 run（package 匯入）、python3 直接跑、
+# 以及 openarm_gui 用路徑 spawn。後兩者本檔目錄自然在 sys.path 上；package 模式
+# 不在，這裡補上，讓 `from gui_backend import ...` 這類裸匯入三種方式都通。
+import os as _os
+import sys as _sys
+_PKG_DIR = _os.path.dirname(_os.path.abspath(__file__))
+if _PKG_DIR not in _sys.path:
+    _sys.path.insert(0, _PKG_DIR)
+# ─────────────────────────────────────────────────────────────────────────
 
 import subprocess
 import sys
@@ -35,26 +65,65 @@ GRIPPER_ID_RANGE = range(1, 5)
 GRIPPER_MIN_MATCH = 1
 
 UDEV_RULE_PATH = "/etc/udev/rules.d/99-u2d2.rules"
+HERE = os.path.dirname(os.path.abspath(__file__))
+# 規則檔寫到 ros2_ws/config/（跟 hardware_map 同一處），不寫在本檔旁邊：
+# ros2 run 時本檔在 install/ 底下，主機上不好找、重新 build 也會被蓋掉。
+try:
+    from identify_hardware import config_dir as _config_dir
+except ImportError:
+    def _config_dir():
+        return os.environ.get("OPENARM_CONFIG_DIR") or HERE
+LOCAL_RULE_PATH = os.path.join(_config_dir(), "99-u2d2.rules")
+
+
+def in_container():
+    """粗略判斷是否在 docker 容器內。容器內寫 /etc/udev 不會影響主機。"""
+    if os.path.exists("/.dockerenv"):
+        return True
+    try:
+        with open("/proc/1/cgroup") as f:
+            return any(k in f.read() for k in ("docker", "containerd", "kubepods"))
+    except Exception:
+        return False
 
 
 def list_ttyusb_devices():
     return sorted(glob.glob('/dev/ttyUSB*'))
 
 
+def _serial_from_sysfs(dev_path):
+    """不靠 udevadm：從 /sys/class/tty/ttyUSBn/device 往上找 USB 裝置的 serial。
+    容器映像不一定裝了 udevadm，但 /sys 一定在。"""
+    p = os.path.realpath(f"/sys/class/tty/{os.path.basename(dev_path)}/device")
+    for _ in range(8):
+        cand = os.path.join(p, "serial")
+        if os.path.isfile(cand) and os.path.exists(os.path.join(p, "idVendor")):
+            try:
+                with open(cand) as f:
+                    return f.read().strip() or None
+            except Exception:
+                return None
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return None
+
+
 def get_serial(dev_path):
-    """從 udevadm info 抽出 USB serial。"""
+    """從 udevadm info 抽出 USB serial；沒有 udevadm 就讀 sysfs。"""
     try:
         out = subprocess.run(
             ['udevadm', 'info', '-a', '-n', dev_path],
             capture_output=True, text=True, timeout=5
         ).stdout
-    except Exception as e:
-        return None
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith('ATTRS{serial}=='):
-            return line.split('"')[1]
-    return None
+        for line in out.splitlines():
+            line = line.strip()
+            if line.startswith('ATTRS{serial}=='):
+                return line.split('"')[1]
+    except Exception:
+        pass
+    return _serial_from_sysfs(dev_path)
 
 
 def count_motors(dev_path, protocol, baud, id_range):
@@ -90,7 +159,7 @@ def identify_device(dev_path):
         return 'leader'
     n_gripper = count_motors(dev_path, GRIPPER_PROTOCOL, GRIPPER_BAUD, GRIPPER_ID_RANGE)
     if n_gripper >= GRIPPER_MIN_MATCH:
-        print(f"夾爪（找到 {n_gripper} 顆 XL330）")
+        print(f"夾爪（找到 {n_gripper} 顆 XL430-W250-T）")
         return 'gripper'
     print(f"unknown（leader 候選 {n_leader}, gripper 候選 {n_gripper}）")
     return 'unknown'
@@ -107,8 +176,33 @@ def build_udev_rule(mapping):
     return "\n".join(lines) + "\n"
 
 
+def write_rule_for_host(content):
+    """容器內：規則寫到 repo 裡，請使用者到主機上安裝。"""
+    os.makedirs(os.path.dirname(LOCAL_RULE_PATH), exist_ok=True)
+    with open(LOCAL_RULE_PATH, "w") as f:
+        f.write(content)
+    print(f"\n偵測到在容器內執行 —— 容器裡的 /etc/udev 寫了也不會影響主機。")
+    print(f"已把規則寫到：{LOCAL_RULE_PATH}")
+    print("內容：\n")
+    print(content)
+    host_hint = LOCAL_RULE_PATH
+    if LOCAL_RULE_PATH.startswith("/workspace/"):
+        # 容器的 /workspace = 主機上 repo 的 ros2_ws/
+        host_hint = "<repo>/ros2_ws/" + LOCAL_RULE_PATH[len("/workspace/"):]
+    print(f"在主機上這個檔案位於：{host_hint}")
+    print("請「在主機的終端機」（不是容器裡）切到那個目錄，執行：\n")
+    print("  sudo cp 99-u2d2.rules /etc/udev/rules.d/")
+    print("  sudo udevadm control --reload-rules")
+    print("  sudo udevadm trigger")
+    print("\n然後拔插兩條 U2D2，回到容器確認 ls -l /dev/u2d2_*。")
+    print("（容器的 /dev 是掛主機的，所以主機建好 symlink 容器就看得到。）")
+    return True
+
+
 def install_udev_rule(content):
     """需要 sudo 寫 /etc/udev/rules.d/。會跳 sudo password prompt。"""
+    if in_container():
+        return write_rule_for_host(content)
     print(f"\n即將寫入 {UDEV_RULE_PATH}（需要 sudo 權限）：\n")
     print(content)
     if input("確認寫入？(y/N) ").strip().lower() != 'y':
@@ -186,7 +280,7 @@ def main():
         print(f"\n⚠ 沒辨識出來的角色：{missing}")
         print("  請確認：")
         print("  - Leader U2D2 已接好、所有 MX 馬達上電、baud = 1Mbps")
-        print("  - Gripper U2D2 已接好、XL330 上電、baud = 115200")
+        print("  - Gripper U2D2 已接好、XL430 上電、baud = 115200")
         if not mapping:
             sys.exit(1)
         if input("\n仍要繼續安裝部分 rule 嗎？(y/N) ").strip().lower() != 'y':
@@ -196,6 +290,10 @@ def main():
     rule = build_udev_rule(mapping)
     if not install_udev_rule(rule):
         sys.exit(1)
+
+    if in_container():
+        # 規則還沒裝到主機，現在驗證 symlink 一定失敗，別誤導使用者
+        return
 
     # 提示拔插
     print("\n" + "=" * 70)

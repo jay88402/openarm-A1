@@ -9,14 +9,22 @@ set -e
 source "/opt/ros/${ROS_DISTRO}/setup.bash"
 
 # openarm 的 colcon overlay（openarm_teleop / openarm_data / openarm_deploy / openarm_bringup）。
-# workspace 是 bind mount 進來的，install/ 由使用者在容器內 build 一次即可持久：
-#   cd /workspace/ros2_ws && colcon build --symlink-install
-# 還沒 build 過就只是沒有 overlay，不影響直接跑 python 檔。
-if [ -f /workspace/ros2_ws/install/setup.bash ]; then
-    source /workspace/ros2_ws/install/setup.bash
+# docker/*/run.sh 把 ros2_ws/ 本身掛成 /workspace（docker/ 在 ros2_ws 裡面），所以
+# overlay 在 /workspace/install。舊路徑 /workspace/ros2_ws/install 只在「把 repo 根目錄
+# 掛成 /workspace」時才存在 —— 以前這裡只認舊路徑，結果 overlay 從來沒被載入過。
+# build 一次即可持久（install/ 在 bind mount 裡）：
+#   cd /workspace && colcon build --symlink-install
+# 還沒 build 過也不影響直接跑 python 檔（openarm_gui 等都能 python3 直接執行）。
+OVERLAY=""
+for cand in /workspace/install/setup.bash /workspace/ros2_ws/install/setup.bash; do
+    if [ -f "$cand" ]; then OVERLAY="$cand"; break; fi
+done
+if [ -n "$OVERLAY" ]; then
+    source "$OVERLAY"
 else
-    echo "[entrypoint] 尚未建置 ros2_ws overlay，ros2 run/launch 會找不到 openarm_* 套件。" >&2
-    echo "             建一次：cd /workspace/ros2_ws && colcon build --symlink-install" >&2
+    echo "[entrypoint] 尚未建置 colcon overlay，ros2 run/launch 會找不到 openarm_* 套件。" >&2
+    echo "             建一次：cd /workspace && colcon build --symlink-install" >&2
+    echo "             （不 build 也能直接 python3 跑 src/openarm_teleop/openarm_teleop/*.py）" >&2
 fi
 
 exec "$@"

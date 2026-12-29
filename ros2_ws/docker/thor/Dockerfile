@@ -135,11 +135,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends sudo \
 
 # 進容器自動 source ROS overlay
 #   docker exec 進來的 shell 不會跑 ENTRYPOINT，所以 overlay 也要在 .bashrc source 一次。
+#   overlay 路徑：run.sh 把 ros2_ws/ 掛成 /workspace → /workspace/install（新）；
+#   舊佈局 /workspace/ros2_ws/install 也照認，兩種都相容。
 COPY entrypoint.sh /ros_entrypoint.sh
 RUN chmod +x /ros_entrypoint.sh \
     && for rc in /root/.bashrc "/home/${HOST_USER}/.bashrc"; do \
            echo "source /opt/ros/${ROS_DISTRO}/setup.bash" >> "$rc"; \
-           echo '[ -f /workspace/ros2_ws/install/setup.bash ] && source /workspace/ros2_ws/install/setup.bash' >> "$rc"; \
+           echo 'for _ov in /workspace/install/setup.bash /workspace/ros2_ws/install/setup.bash; do [ -f "$_ov" ] && { source "$_ov"; break; }; done' >> "$rc"; \
        done
 
 USER ${HOST_USER}

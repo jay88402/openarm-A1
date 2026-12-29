@@ -8,6 +8,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# 不要用 sudo 跑（理由見 orin/build.sh）：容器內使用者會變成 root。
+if [ "$(id -u)" -eq 0 ]; then
+    echo "✗ 請不要用 sudo / root 執行 build.sh（容器內使用者會變成 root）。" >&2
+    echo "  改用：sudo usermod -aG docker \$USER，重新登入後直接 ./build.sh" >&2
+    exit 1
+fi
 IMAGE_TAG="${IMAGE_TAG:-openarm-thor:latest}"
 
 # 容器內使用者建成跟「現在這個主機使用者」同 UID/GID，bind mount 寫出的檔案

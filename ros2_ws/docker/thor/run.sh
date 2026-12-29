@@ -20,10 +20,12 @@
 # 檔案權限：容器內以「跟主機同 UID/GID 的使用者」執行（映像 build 時就綁好，見
 # Dockerfile / build.sh），bind mount 寫出的檔案在主機上直接就是你的，不需 chown。
 # 需要 root 的動作（CAN bringup、apt/pip）在容器內用 sudo，已設 NOPASSWD。
+# ROS 隔離：預設 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST（理由見 orin/run.sh）。
+# 跨機看 topic：ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET ROS_DOMAIN_ID=<每台不同> ./run.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# 祖父級目錄：docker/thor/ 往上兩層 = openarm repo 根目錄
+# docker/thor/ 往上兩層 = ros2_ws/（docker 在 ros2_ws 裡面）→ 容器內 /workspace
 WORKSPACE_SRC="$(realpath "${SCRIPT_DIR}/../..")"
 
 IMAGE_TAG="${IMAGE_TAG:-openarm-thor:latest}"
@@ -39,6 +41,8 @@ DATASET_DIR="${HOME}/follower_lerobot_dataset"
 CKPT_DIR="${CKPT_DIR:-${WORKSPACE_SRC}/checkpoints}"
 # HF 下載快取（paligemma tokenizer 等）也放專案內，容器 --rm 後不會丟
 HF_CACHE_DIR="${HF_CACHE_DIR:-${WORKSPACE_SRC}/.cache/huggingface}"
+# 每台主機一份的 hardware_map / udev 規則（identify_hardware、setup_u2d2_udev 寫這裡）
+mkdir -p "${WORKSPACE_SRC}/config"
 mkdir -p "${RAW_DIR}" "${DATASET_DIR}" "${CKPT_DIR}" "${HF_CACHE_DIR}"
 
 # HF token（pi0.5 部署要 tokenize gated 的 google/paligemma-3b-pt-224）。
@@ -79,6 +83,8 @@ exec docker run -it --rm \
     -v /dev:/dev \
     -e DISPLAY="${DISPLAY:-:0}" \
     -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}" \
+    -e ROS_AUTOMATIC_DISCOVERY_RANGE="${ROS_AUTOMATIC_DISCOVERY_RANGE:-LOCALHOST}" \
+    -e OPENARM_CONFIG_DIR=/workspace/config \
     -v /tmp/.X11-unix:/tmp/.X11-unix \
     -v "${WORKSPACE_SRC}":/workspace \
     -v "${RAW_DIR}":"${CONTAINER_HOME}/follower_raw_episodes" \

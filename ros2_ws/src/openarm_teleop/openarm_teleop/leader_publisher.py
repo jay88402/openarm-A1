@@ -39,6 +39,7 @@ import time
 import math
 import sys
 import os
+import threading
 
 # ========================================
 # 設定區
@@ -126,6 +127,7 @@ port = None
 packet = None
 found_motors = []
 group_bulk_read = None  # BulkRead：一次同步讀完所有馬達
+read_ok = set()         # 最近一次讀取「實際成功」的馬達（區分真的 0° 與讀不到）
 
 # ========================================
 # 位置平滑濾波器（減少抖動）
@@ -514,7 +516,18 @@ def _apply_position_processing(motor_id, raw_pos):
 
 
 def read_all_positions():
-    """讀取所有馬達位置 —— 優先用 BulkRead（一次同步讀完），失敗時退回逐顆讀。"""
+    """讀取所有馬達位置 —— 優先用 BulkRead（一次同步讀完），失敗時退回逐顆讀。
+
+    ★ 同時記錄「這個週期實際讀成功了哪些馬達」到全域 read_ok。
+      原因：讀取失敗時本函式一律填 0.0。如果 leader 的電源也接在總電源
+      E-STOP 上，斷電後每顆都讀不到 → 全部回傳 0.0 → GUI 的零位確認會
+      看到「16 顆全部剛好在 0°」而直接放行。那是最糟的假陽性：畫面顯示
+      完美對齊，實際上是完全沒有資料。
+      有了 read_ok，GUI 才分得出「真的在 0°」和「根本讀不到」。
+    """
+    global read_ok
+    read_ok = set()
+
     # 沒 BulkRead 物件就走 fallback
     if group_bulk_read is None:
         return _read_all_positions_individual()
@@ -531,6 +544,7 @@ def read_all_positions():
             if group_bulk_read.isAvailable(motor_id, ADDR_PRESENT_POSITION, 2):
                 raw_pos = group_bulk_read.getData(motor_id, ADDR_PRESENT_POSITION, 2)
                 positions[motor_id] = _apply_position_processing(motor_id, raw_pos)
+                read_ok.add(motor_id)
             else:
                 positions[motor_id] = 0.0
         except Exception:
@@ -545,12 +559,15 @@ def read_all_positions():
 
 def _read_all_positions_individual():
     """Fallback：逐顆讀（原版邏輯，慢但可靠）"""
+    global read_ok
+    read_ok = set()
     positions = {}
     for motor_id in found_motors:
         try:
             raw_pos, comm_result, error = packet.read2ByteTxRx(port, motor_id, ADDR_PRESENT_POSITION)
             if comm_result == 0:
                 positions[motor_id] = _apply_position_processing(motor_id, raw_pos)
+                read_ok.add(motor_id)
             else:
                 positions[motor_id] = 0.0
         except Exception:
@@ -645,6 +662,205 @@ def run_publisher():
     finally:
         node.destroy_node()
         rclpy_module.shutdown()
+
+# ========================================
+# 選單功能
+# ========================================
+
+def run_headless():
+    """Headless 模式：給 openarm_gui 驅動，沒有任何互動選單。
+
+        python3 leader_publisher.py --headless
+
+    與互動模式最大的差別：**開機不發布**。
+    流程是「開埠 → 掃描 → 設定 → 持續讀取並發布 /leader_status → 等 GUI 授權」，
+    只有收到 /leader_enable=true 才開始送 /arm_command 與 /gripper_command。
+
+    這修掉了互動模式的一個安全漏洞：原本按下 7 就直接開始發布，不管 bridge
+    起來了沒、CAN 通了沒。現在發布權在 GUI 手上，而 GUI 只會在 CAN 連上、
+    馬達全部致能之後才授權。
+
+    Topic：
+      發布  /leader_status  16 顆角度（rad），velocity=1 表示該顆有掃到
+            /leader_diag    純量診斷（motor_count / publishing / read_hz）
+            /arm_command    僅在授權後
+            /gripper_command 僅在授權後
+      訂閱  /leader_enable   Bool  是否授權發布
+            /estop           Bool  緊急停止（強制停止發布，且優先於 enable）
+            /leader_set_zero Empty 把當前姿態設為零點
+    """
+    import rclpy
+    from rclpy.node import Node
+    from rclpy.qos import (QoSProfile, ReliabilityPolicy, HistoryPolicy,
+                           DurabilityPolicy)
+    from sensor_msgs.msg import JointState
+    from std_msgs.msg import Bool, Empty
+
+    print("=" * 60)
+    print("  Leader Publisher — headless 模式")
+    print("=" * 60)
+
+    init_dynamixel()
+    scan_motors()
+    if not found_motors:
+        print("\n✗ 掃不到任何馬達，結束。")
+        print("  檢查：/dev/u2d2_leader 是否存在（跑 setup_u2d2_udev.py）、")
+        print("        leader 電源是否開啟、USB 線是否鬆脫")
+        sys.exit(1)
+    setup_motors()
+
+    rclpy.init()
+
+    class HeadlessLeader(Node):
+        def __init__(self):
+            super().__init__('dual_leader_publisher')
+            self.enabled = False
+            self.estop = False
+            self._zero_request = False
+            self._lock = threading.Lock()
+
+            self.arm_pub = self.create_publisher(JointState, ARM_COMMAND_TOPIC, 10)
+            self.gripper_pub = self.create_publisher(JointState, GRIPPER_COMMAND_TOPIC, 10)
+            self.status_pub = self.create_publisher(JointState, '/leader_status', 10)
+            self.diag_pub = self.create_publisher(JointState, '/leader_diag', 10)
+
+            # latched：GUI 若先於本節點啟動，這裡一上線就會收到最後一筆授權狀態
+            lat = QoSProfile(depth=1,
+                             reliability=ReliabilityPolicy.RELIABLE,
+                             durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                             history=HistoryPolicy.KEEP_LAST)
+            self.create_subscription(Bool, '/leader_enable', self._on_enable, lat)
+            self.create_subscription(Bool, '/estop', self._on_estop, lat)
+            self.create_subscription(Empty, '/leader_set_zero', self._on_zero, 10)
+
+        def _on_enable(self, msg):
+            with self._lock:
+                changed = self.enabled != bool(msg.data)
+                self.enabled = bool(msg.data)
+            if changed:
+                self.get_logger().info(
+                    f'發布 {"啟用" if self.enabled else "停用"}')
+
+        def _on_estop(self, msg):
+            with self._lock:
+                changed = self.estop != bool(msg.data)
+                self.estop = bool(msg.data)
+            if changed:
+                if self.estop:
+                    self.get_logger().error('🛑 收到緊急停止 —— 立刻停止發布指令')
+                else:
+                    self.get_logger().warn('緊急停止已解除（仍需 /leader_enable 才會發布）')
+
+        def _on_zero(self, _msg):
+            with self._lock:
+                self._zero_request = True
+
+        def take_zero_request(self):
+            with self._lock:
+                v, self._zero_request = self._zero_request, False
+            return v
+
+        def should_publish(self):
+            with self._lock:
+                return self.enabled and not self.estop
+
+    node = HeadlessLeader()
+    spin_thread = threading.Thread(
+        target=lambda: rclpy.spin(node), daemon=True)
+    spin_thread.start()
+
+    print(f"\n✓ 就緒：{len(found_motors)}/16 顆馬達")
+    print(f"  /leader_status 發布中，等待 /leader_enable 授權後才送指令")
+    print(f"  （由 openarm_gui.py 的第一頁驅動）\n")
+
+    rate_sleep = 1.0 / PUBLISH_RATE
+    status_period = 0.1          # /leader_status 10Hz 就夠 GUI 用
+    next_status = 0.0
+    hz_window, hz_count, hz_value = time.monotonic(), 0, 0.0
+    was_publishing = False
+
+    try:
+        while rclpy.ok():
+            loop_start = time.monotonic()
+
+            if node.take_zero_request():
+                positions = read_all_positions()
+                for motor_id in found_motors:
+                    MOTOR_CONFIG[motor_id]['offset_deg'] = \
+                        MOTOR_CONFIG[motor_id].get('offset_deg', 0) \
+                        - positions.get(motor_id, 0.0)
+                node.get_logger().warn(
+                    f'已把當前姿態設為零點（{len(found_motors)} 顆）。'
+                    f'注意：僅本次執行有效，要永久保存請改 MOTOR_CONFIG。')
+
+            positions = read_all_positions()
+
+            publishing = node.should_publish()
+            if publishing != was_publishing:
+                node.get_logger().info(
+                    '▶ 開始發布 /arm_command' if publishing else '■ 停止發布 /arm_command')
+                was_publishing = publishing
+            if publishing:
+                publish_arm_states(node, positions)
+                publish_gripper_states(node, positions)
+
+            hz_count += 1
+            now = time.monotonic()
+            if now - hz_window >= 1.0:
+                hz_value = hz_count / (now - hz_window)
+                hz_window, hz_count = now, 0
+
+            if now >= next_status:
+                next_status = now + status_period
+                _publish_leader_status(node, positions)
+                _publish_leader_diag(node, publishing, hz_value)
+
+            elapsed = time.monotonic() - loop_start
+            time.sleep(max(0.0, rate_sleep - elapsed))
+
+    except KeyboardInterrupt:
+        print("\n停止中...")
+    finally:
+        try:
+            for motor_id in range(1, 17):
+                try:
+                    packet.write1ByteTxRx(port, motor_id, ADDR_LED, 0)
+                except Exception:
+                    pass
+            node.destroy_node()
+            rclpy.shutdown()
+        except Exception:
+            pass
+        if port:
+            port.closePort()
+        print("已關閉。")
+
+
+def _publish_leader_status(node, positions):
+    """發布 16 顆的角度給 GUI 做零位確認。velocity=1 表示該顆有掃到。"""
+    from sensor_msgs.msg import JointState
+    msg = JointState()
+    msg.header.stamp = node.get_clock().now().to_msg()
+    for motor_id in ALL_MOTOR_IDS:
+        msg.name.append(f'leader_m{motor_id}')
+        msg.position.append(math.radians(positions.get(motor_id, 0.0)))
+        # velocity 欄位語義：1 = 這個週期真的讀到了；0 = 讀不到（沒掃到或沒電）
+        msg.velocity.append(1.0 if motor_id in read_ok else 0.0)
+    node.status_pub.publish(msg)
+
+
+def _publish_leader_diag(node, publishing, read_hz):
+    from sensor_msgs.msg import JointState
+    msg = JointState()
+    msg.header.stamp = node.get_clock().now().to_msg()
+    msg.name = ['motor_count', 'publishing', 'read_hz', 'estop', 'scanned_count']
+    msg.position = [float(len(read_ok)),
+                    1.0 if publishing else 0.0,
+                    float(read_hz),
+                    1.0 if node.estop else 0.0,
+                    float(len(found_motors))]
+    node.diag_pub.publish(msg)
+
 
 # ========================================
 # 選單功能
@@ -842,6 +1058,10 @@ def main_menu():
 
 def main():
     """主程式"""
+    if '--headless' in sys.argv:
+        run_headless()
+        return
+
     init_dynamixel()
     
     while True:

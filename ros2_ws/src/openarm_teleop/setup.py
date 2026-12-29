@@ -23,10 +23,17 @@ setup(
             'leader_publisher = openarm_teleop.leader_publisher:main',
             'bridge = openarm_teleop.bridge:main',
             'gripper_node = openarm_teleop.gripper_node:main',
+            # v2 主控 GUI：硬體連接精靈 + 錄製 + 緊急停止（會自己 spawn 上面三個節點）
+            #   ros2 run openarm_teleop openarm_gui --task <任務>
+            # ⚠ 與 teleop.launch.py 擇一，不可同時跑（兩份 bridge 會搶同一條 CAN）
+            'openarm_gui = openarm_teleop.openarm_gui:main',
             # 工具
             'motor_monitor = openarm_teleop.motor_monitor:main',
             'gripper_set_zero = openarm_teleop.gripper_set_zero:main',
             'setup_u2d2_udev = openarm_teleop.setup_u2d2_udev:main',
+            'identify_hardware = openarm_teleop.identify_hardware:main',
+            # bridge 除錯 GUI 的離線模擬（不碰硬體）；實機用 `ros2 run openarm_teleop bridge --gui`
+            'bridge_gui_demo = openarm_teleop.bridge_gui:main',
         ],
     },
 )

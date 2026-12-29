@@ -44,11 +44,25 @@ RIGHT_GRIPPER_RANGE_DEG = (0.0, -60.0)   # (全合, 全開)
 LEFT_LEADER_GRIPPER_RANGE_RAD  = (0.0, 0.5)   # 與右爪同幅度（原 1.0 → 靈敏度只有右爪一半）
 RIGHT_LEADER_GRIPPER_RANGE_RAD = (0.0, -0.5)
 
-GRIPPER_CURRENT_LIMIT = 1193  # XL430-W250-T 硬體最大值，等效於取消上限
+# 夾爪出力上限 = PWM Limit (addr 36)，範圍 0~885（885 = 100%，出廠預設）。
+# ★ 這才是真正會生效的硬體力量天花板。舊版寫的 CURRENT_LIMIT=1193 是對著
+#   不存在的 addr 38，從來沒送出去過，而且 1193 也超出 885 的合法範圍。
+# 論文 2×2 實驗的「硬體力量上限」維度就掃這個值：
+#   GRIPPER_PWM_LIMIT=300 python3 gripper_node.py   → 約 34% 出力
+GRIPPER_PWM_LIMIT = int(os.environ.get('GRIPPER_PWM_LIMIT', '885'))
 
-# 電流過載保護門檻（raw int16 單位，XL430 約 1 mA/unit）
-# 觸發後完全停止電流檢查，僅依 leader 位置判斷何時解除
-GRIPPER_OVERCURRENT_THRESHOLD = 1000 # 觸發凍結
+# 過載凍結門檻，比對 |Present Load|（0.1% 單位，滿量程 1000）。
+# ★ 舊值 1000 等於要求 100% 負載 —— 實際上幾乎不可能觸發，也就是說
+#   「有規則式夾持力限制」和「沒有」兩組的行為一直是相同的。做 2×2 實驗前
+#   這個值一定要先量過並調到會真的觸發的範圍。
+#   量法：夾住硬物，看 GUI 的「負載」欄穩定在多少，門檻取其 60~80%。
+#   350 ≈ 35% 負載，是個起點，不是量過的值。
+GRIPPER_LOAD_THRESHOLD = int(os.environ.get('GRIPPER_LOAD_THRESHOLD', '350'))
+GRIPPER_OVERCURRENT_THRESHOLD = GRIPPER_LOAD_THRESHOLD  # 舊名別名
+
+# 過載凍結開關（論文 2×2 實驗用：有/無規則式夾持力限制）
+#   GRIPPER_OC_PROTECT=0 ros2 run ... → 關閉凍結；預設開啟
+GRIPPER_OC_ENABLED = os.environ.get('GRIPPER_OC_PROTECT', '1') != '0'
 
 # 連線健康度 / 自動重連
 GRIPPER_OFFLINE_AFTER_FAILS  = 5    # 連續 N 次串列無回應即判定該顆離線（50Hz → 約 0.1s）
@@ -72,13 +86,21 @@ GRIPPER_CLOSE_SIGN = {
 class XL430Gripper:
     """單顆 XL430（或其他 X-series）夾爪控制。位置模式（Operating Mode = 3）。"""
     ADDR_OPERATING_MODE      = 11
-    ADDR_CURRENT_LIMIT       = 38
+    # ★ 位址更正（2026-10 查 ROBOTIS e-Manual 確認）
+    #   XL430-W250 的 EEPROM 是 ... 34 Min Voltage → 36 PWM Limit → 44 Velocity Limit，
+    #   **沒有 addr 38**。有 Current Limit(38) / Present Current(126, 1mA) 的是 XL330。
+    #   XL430 的 Operating Mode 清單裡沒有 Current Control Mode —— 它沒有電流感測硬體。
+    #   舊版寫 ADDR_CURRENT_LIMIT=38：_eeprom_write2 讀 addr 38 失敗 → 直接 return False
+    #   → 那個「取消電流上限」的設定從來沒有送出去過。實際天花板一直是出廠的 885。
+    ADDR_PWM_LIMIT           = 36    # RW, 0~885, 0.113% —— 夾爪真正的出力上限
     ADDR_TORQUE_ENABLE       = 64
     ADDR_LED                 = 65
     ADDR_PROFILE_ACCELERATION = 108
     ADDR_PROFILE_VELOCITY    = 112
     ADDR_GOAL_POSITION       = 116
-    ADDR_PRESENT_CURRENT     = 126
+    # ★ addr 126 在 XL430 是 Present Load（R, -1000~1000, 單位 0.1%），不是電流。
+    #   它由 PWM 工作比推算，是扭矩的無因次代理量，不能當 mA 也不能當 Nm 解讀。
+    ADDR_PRESENT_LOAD        = 126
     ADDR_PRESENT_POSITION    = 132
     ADDR_PRESENT_TEMPERATURE = 146
     ADDR_HARDWARE_ERROR      = 70
@@ -90,14 +112,15 @@ class XL430Gripper:
     # 夾緊硬物會觸發 bit4/bit5 → 清掉這兩個，只保留過熱保護
     SHUTDOWN_OVERHEAT_ONLY   = 0x04   # 0b00000100
 
-    def __init__(self, motor_id, port, packet, current_limit):
+    def __init__(self, motor_id, port, packet, pwm_limit):
         self.motor_id = motor_id
         self.port = port
         self.packet = packet
-        self.current_limit = current_limit
+        self.pwm_limit = max(0, min(885, int(pwm_limit)))
         self.present_deg = 0.0
-        self.present_current = 0   # signed int16，raw 單位
+        self.present_load = 0      # Present Load, signed, -1000~1000 (0.1%)
         self.present_temperature = 0  # °C
+        self.hardware_error = 0       # addr 70，週期性更新供除錯 GUI 顯示
         self.online = False
 
     @staticmethod
@@ -121,10 +144,24 @@ class XL430Gripper:
         return True
 
     def _eeprom_write2(self, addr, value):
-        cur, comm, _ = self.packet.read2ByteTxRx(self.port, self.motor_id, addr)
-        if comm != 0 or cur == value:
+        """寫 2-byte EEPROM。★ 失敗一定要出聲。
+
+        舊版讀不到就靜默 return False —— 結果是對著不存在的 addr 38 寫了幾個月，
+        沒有任何訊息，而使用者一直以為上限已經設好了。設定失敗比沒設定更危險，
+        因為它會給人錯誤的安全感。
+        """
+        cur, comm, err = self.packet.read2ByteTxRx(self.port, self.motor_id, addr)
+        if comm != 0:
+            print(f"  ⚠ 夾爪 ID {self.motor_id}: 讀取 addr {addr} 失敗 "
+                  f"(comm={comm}) —— 這個位址在本型號上可能不存在，設定未生效")
             return False
-        self.packet.write2ByteTxRx(self.port, self.motor_id, addr, value)
+        if cur == value:
+            return False
+        _, wcomm, werr = self.packet.write2ByteTxRx(self.port, self.motor_id, addr, value)
+        if wcomm != 0 or werr != 0:
+            print(f"  ⚠ 夾爪 ID {self.motor_id}: 寫入 addr {addr}={value} 失敗 "
+                  f"(comm={wcomm}, err={werr}) —— 可能超出合法範圍或 torque 未關閉")
+            return False
         return True
 
     def setup(self, verbose=True):
@@ -148,7 +185,7 @@ class XL430Gripper:
 
             # EEPROM 暫存器：讀後比對，只在值不同時才寫
             eeprom_changed  = self._eeprom_write1(self.ADDR_OPERATING_MODE, self.OPERATING_MODE_POSITION)
-            eeprom_changed |= self._eeprom_write2(self.ADDR_CURRENT_LIMIT,  self.current_limit)
+            eeprom_changed |= self._eeprom_write2(self.ADDR_PWM_LIMIT,     self.pwm_limit)
             eeprom_changed |= self._eeprom_write1(self.ADDR_SHUTDOWN,       self.SHUTDOWN_OVERHEAT_ONLY)
             if eeprom_changed:
                 time.sleep(0.01)
@@ -196,18 +233,31 @@ class XL430Gripper:
         except Exception:
             return False
 
-    def read_current(self):
+    def read_load(self):
+        """讀 Present Load（addr 126）。單位 0.1%，範圍 -1000~1000。
+
+        這是 XL430 唯一的出力回授。負值代表反向出力，取絕對值才是「出多少力」。
+        它不是電流，也不是 Nm —— 寫論文時要標成無因次負載比例。
+        """
         if not self.online:
             return False
         try:
             raw, comm, _ = self.packet.read2ByteTxRx(
-                self.port, self.motor_id, self.ADDR_PRESENT_CURRENT)
+                self.port, self.motor_id, self.ADDR_PRESENT_LOAD)
             if comm == 0:
-                self.present_current = raw if raw <= 32767 else raw - 65536
+                self.present_load = raw if raw <= 32767 else raw - 65536
                 return True
             return False
         except Exception:
             return False
+
+    # 舊名別名，避免既有呼叫端壞掉
+    read_current = read_load
+
+    @property
+    def present_current(self):
+        """相容用別名。實際語義是 Present Load（0.1%），不是電流。"""
+        return self.present_load
 
     def read_temperature(self):
         if not self.online:
@@ -217,6 +267,25 @@ class XL430Gripper:
                 self.port, self.motor_id, self.ADDR_PRESENT_TEMPERATURE)
             if comm == 0:
                 self.present_temperature = raw
+                return True
+            return False
+        except Exception:
+            return False
+
+    def read_hardware_error(self):
+        """讀 Hardware Error Status（addr 70）。供除錯 GUI 顯示。
+
+        bit2=過熱, bit4=電擊, bit5=過載。setup() 只在初始化讀一次，
+        但夾爪在運轉中同樣會累積錯誤位元 —— 那正是「夾到某個角度就異常」
+        這類問題最直接的證據，所以改成週期性讀取。
+        """
+        if not self.online:
+            return False
+        try:
+            raw, comm, _ = self.packet.read1ByteTxRx(
+                self.port, self.motor_id, self.ADDR_HARDWARE_ERROR)
+            if comm == 0:
+                self.hardware_error = raw
                 return True
             return False
         except Exception:
@@ -287,13 +356,41 @@ class FollowerGripperNode(Node):
             JointState, '/gripper_command', self._on_joint_command, 10)
         self.state_pub = self.create_publisher(JointState, '/follower_gripper_state', 10)
 
+        # 除錯用診斷 topic（bridge --gui 會訂閱）。
+        # 用 JointState 而不是自訂 msg：純粹為了不動 package.xml / CMakeLists，
+        # 語義靠 name 欄位自我說明（{side}_temp_c、{side}_current_raw…）。
+        # /follower_gripper_state 的語義維持不變，收資料端完全不受影響。
+        self.diag_pub = self.create_publisher(JointState, '/follower_gripper_diag', 10)
+
+        # ---- 緊急停止 ----
+        # 收到 /estop=true 就凍結：停止接受新目標，維持當前位置不動。
+        # 刻意「不」torque off —— 卸力會讓夾持中的物件直接掉落，
+        # 而且手臂還撐著、夾爪卻鬆開，是更難預期的狀態。
+        from rclpy.qos import (QoSProfile, ReliabilityPolicy, HistoryPolicy,
+                               DurabilityPolicy)
+        from std_msgs.msg import Bool
+        self.estop = False
+        estop_qos = QoSProfile(depth=1,
+                               reliability=ReliabilityPolicy.RELIABLE,
+                               durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                               history=HistoryPolicy.KEEP_LAST)
+        self.create_subscription(Bool, '/estop', self._on_estop, estop_qos)
+
         # 控制 thread 一律啟動：即使目前沒有夾爪上線，也要能在 U2D2 復歸後自動重連。
         # （舊版只有初始化成功才起 thread，掉線後就永遠閒置、不再嘗試。）
         self._control_thread_handle = threading.Thread(
             target=self._control_thread, daemon=True)
         self._control_thread_handle.start()
         if self.grippers:
-            print(f"\n✓ 夾爪節點就緒，訂閱 /gripper_command\n")
+            print(f"\n✓ 夾爪節點就緒，訂閱 /gripper_command")
+            print(f"  PWM Limit (addr 36) : {GRIPPER_PWM_LIMIT}/885 "
+                  f"({GRIPPER_PWM_LIMIT / 885 * 100:.0f}% 出力上限)")
+            print(f"  過載凍結            : "
+                  + (f'開啟，門檻 |Load| > {GRIPPER_LOAD_THRESHOLD}/1000 '
+                     f'({GRIPPER_LOAD_THRESHOLD / 10:.0f}%)'
+                     if GRIPPER_OC_ENABLED else '關閉 (GRIPPER_OC_PROTECT=0)'))
+            print(f"  力矩回授            : Present Load (addr 126, 0.1% 單位, "
+                  f"非 mA 非 Nm)\n")
         else:
             print("\n⚠ 目前無夾爪上線，節點持續重連中…（/gripper_command 已就緒）\n")
 
@@ -348,7 +445,7 @@ class FollowerGripperNode(Node):
         grippers = {}
         targets = {}
         for side, mid in (('left', LEFT_GRIPPER_ID), ('right', RIGHT_GRIPPER_ID)):
-            g = XL430Gripper(mid, port, packet, GRIPPER_CURRENT_LIMIT)
+            g = XL430Gripper(mid, port, packet, GRIPPER_PWM_LIMIT)
             if g.setup(verbose=verbose):
                 grippers[side] = g
                 targets[side] = g.present_deg
@@ -371,7 +468,26 @@ class FollowerGripperNode(Node):
             print(f"  ✓ 夾爪初始化完成：{list(grippers.keys())}")
         return True
 
+    def _on_estop(self, msg):
+        active = bool(msg.data)
+        if active == self.estop:
+            return
+        self.estop = active
+        if active:
+            # 把目標鎖在當前實測位置，夾持力維持不變，物件不會掉
+            with self._lock:
+                for side, g in self.grippers.items():
+                    if g is not None and g.online:
+                        self.gripper_targets_deg[side] = g.present_deg
+            self.get_logger().error(
+                '🛑 收到緊急停止 —— 夾爪凍結在當前位置（未卸力，夾持中的物件不會掉）')
+        else:
+            self.get_logger().warn('緊急停止已解除，夾爪恢復跟隨 leader')
+
     def _on_joint_command(self, msg: JointState):
+        # 緊急停止期間完全忽略新指令，目標維持在凍結時鎖定的位置
+        if self.estop:
+            return
         try:
             if len(msg.position) < 2:
                 return
@@ -482,21 +598,25 @@ class FollowerGripperNode(Node):
 
                 if cycle % GRIPPER_TEMP_READ_EVERY == 0:
                     g.read_temperature()
+                    g.read_hardware_error()
+                # 不論是否凍結都讀負載：凍結時正是夾住物品的時刻，資料不能斷
+                load_ok = g.read_load()
                 if not was_oc:
-                    # 正常狀態：讀電流，超標就凍結（僅在讀取成功時判斷，避免拿舊值誤觸發）
-                    if g.read_current():
-                        cur_abs = abs(g.present_current)
-                        if cur_abs > GRIPPER_OVERCURRENT_THRESHOLD:
+                    # 正常狀態：超標就凍結（僅在讀取成功時判斷，避免拿舊值誤觸發）
+                    if load_ok and GRIPPER_OC_ENABLED:
+                        cur_abs = abs(g.present_load)
+                        if cur_abs > GRIPPER_LOAD_THRESHOLD:
                             with self._lock:
                                 self.overcurrent_active[side]  = True
                                 self.frozen_target_deg[side]   = g.present_deg
                                 self.gripper_targets_deg[side] = g.present_deg
                                 self._oc_log_count[side]       = 0
                             self.get_logger().warn(
-                                f'[夾爪] {side} 電流過大 ({cur_abs} raw)，'
+                                f'[夾爪] {side} 負載過大 ({cur_abs}/1000 = '
+                                f'{cur_abs / 10.0:.0f}%)，'
                                 f'凍結位置 {g.present_deg:.1f}°，等待 leader 鬆開')
                 else:
-                    # 凍結中：完全停止電流檢查，等 leader 訊號解除
+                    # 凍結中：不再做門檻判斷（負載仍持續讀取並發布），等 leader 訊號解除
                     with self._lock:
                         self._oc_log_count[side] += 1
                         cnt = self._oc_log_count[side]
@@ -516,24 +636,70 @@ class FollowerGripperNode(Node):
                 return
 
             # ---- 只發布「線上且新鮮」的馬達；無任何線上者則不發 ----
-            names, positions = [], []
+            names, positions, efforts = [], [], []
             for side in ('left', 'right'):
                 g = self.grippers.get(side)
                 if g is None or self._fail_count[side] >= GRIPPER_OFFLINE_AFTER_FAILS:
                     continue
                 names.append(f'{side}_gripper')
                 positions.append(math.radians(g.present_deg))
+                # Present Load 原始讀值（0.1% 單位，非 Nm；position 語義不變）
+                efforts.append(float(g.present_load))
             if names:
                 msg = JointState()
                 msg.header.stamp = self.get_clock().now().to_msg()
                 msg.name = names
                 msg.position = positions
+                msg.effort = efforts
                 self.state_pub.publish(msg)
+
+            self._publish_diag()
         except Exception as e:
             err = getattr(self, '_err', 0) + 1
             self._err = err
             if err <= 5 or err % 200 == 0:
                 self.get_logger().warn(f'gripper loop 例外 #{err}: {e}')
+
+    def _publish_diag(self):
+        """發布除錯診斷（bridge --gui 訂閱）。與 state topic 分開，避免污染
+        收資料端依賴的 /follower_gripper_state 語義。
+
+        離線的那一側一律發 {side}_online = 0，讓 GUI 分得出「掉線」與「靜止」。
+        """
+        names, values = [], []
+        with self._lock:
+            targets = dict(self.gripper_targets_deg)
+            oc = dict(self.overcurrent_active)
+        for side in ('left', 'right'):
+            g = self.grippers.get(side)
+            online = 1.0 if (g is not None and g.online
+                             and self._fail_count[side] < GRIPPER_OFFLINE_AFTER_FAILS) else 0.0
+            load = float(g.present_load) if g else 0.0
+            names += [f'{side}_online', f'{side}_temp_c',
+                      f'{side}_load_raw', f'{side}_current_raw',   # 後者為相容別名
+                      f'{side}_target_deg', f'{side}_hw_error', f'{side}_overcurrent']
+            values += [
+                online,
+                float(g.present_temperature) if g else 0.0,
+                load, load,
+                float(targets.get(side, 0.0)),
+                float(g.hardware_error) if g else 0.0,
+                1.0 if oc.get(side) else 0.0,
+            ]
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        # 回報自己收到的 estop 狀態，讓 GUI 能確認緊急停止真的送達
+        # （而不是只顯示「我按了」）
+        names.append('estop')
+        values.append(1.0 if self.estop else 0.0)
+        # 實驗參數一併發出：每一集錄下來的資料都能回溯當時的夾持力設定，
+        # 不必靠筆記本記「這批是哪一組」。
+        names += ['pwm_limit', 'load_threshold', 'oc_enabled', 'load_fullscale']
+        values += [float(GRIPPER_PWM_LIMIT), float(GRIPPER_LOAD_THRESHOLD),
+                   1.0 if GRIPPER_OC_ENABLED else 0.0, 1000.0]
+        msg.name = names
+        msg.position = values
+        self.diag_pub.publish(msg)
 
     def shutdown(self):
         # 先停控制 thread，避免跟 torque_off 同時操作串列埠

@@ -74,6 +74,31 @@ TASKS = {
         "pick":        "pick up the banana",
         "place":       "place the banana in the box",
     },
+    # ---- 醫院藥品任務（論文用）----
+    # "extras": True → 這個資料集會額外記錄力矩 / 速度 / follower 目標 / 夾爪凍結旗標
+    # （見 Config.EXTRA_FEATURES）。舊任務沒有這個旗標，行為完全不變。
+    # 任務名稱與指令只是範例，請依實際任務修改。
+    "med_bottle": {
+        "raw":         "~/follower_raw_episodes/med_bottle",
+        "dataset":     "~/follower_lerobot_dataset/med_bottle",
+        "repo_id":     "openarm/follower_med_bottle",
+        "instruction": "pick up the medicine bottle and place it in the tray",
+        "extras":      True,
+    },
+    "med_box_push": {
+        "raw":         "~/follower_raw_episodes/med_box_push",
+        "dataset":     "~/follower_lerobot_dataset/med_box_push",
+        "repo_id":     "openarm/follower_med_box_push",
+        "instruction": "push the medicine box into the cabinet slot",
+        "extras":      True,
+    },
+    "med_drawer": {
+        "raw":         "~/follower_raw_episodes/med_drawer",
+        "dataset":     "~/follower_lerobot_dataset/med_drawer",
+        "repo_id":     "openarm/follower_med_drawer",
+        "instruction": "open the medicine drawer",
+        "extras":      True,
+    },
     # 舊的 200 集 / 11GB，raw 仍在頂層、尚未轉檔。要轉那批就用這個：
     #     OPENARM_TASK=legacy_dual python3 convert_raw_to_lerobot.py
     "legacy_dual": {
@@ -202,7 +227,14 @@ class Config:
     #   - "auto"      ：讓 lerobot 自動挑硬編（0.4.4 會選到 h264_nvenc），無 GPU 則 fallback 軟編
     #   - "libsvtav1" ：純 CPU 軟編（無 GPU 時的保底）
     # 注意：av1_nvenc 這台 GPU 有、但 lerobot 0.4.4 不接受（要升 0.5.x），故未列。
-    VIDEO_CODEC = "hevc_nvenc"
+    #
+    # ★ 在 Jetson（Orin / Thor）的容器裡 NVENC 不能用：run.sh 刻意不掛 nvidia runtime，
+    #   而且 Jetson 的硬體編碼器本來就不是以 hevc_nvenc 的名字給 ffmpeg 用。
+    #   所以 LeRobotWriter 會先實際試編一張圖，不能用就依序退回 h264（libx264）→
+    #   libsvtav1，並印出實際用了哪一個。不想自動判斷就直接指定：
+    #       export OPENARM_VCODEC=h264
+    VIDEO_CODEC = os.environ.get("OPENARM_VCODEC", "hevc_nvenc")
+    VIDEO_CODEC_FALLBACKS = ("h264", "libsvtav1")
 
     # 寫進資料集的語言指令（VLA 就是靠這句 condition），同樣來自登記表
     DEFAULT_TASK = _T["instruction"]
@@ -212,6 +244,26 @@ class Config:
     # 登記表沒設 pick/place 就退回整段 instruction（不會壞，只是兩段同一句）。
     PICK_TASK = _T.get("pick", _T["instruction"])
     PLACE_TASK = _T.get("place", _T["instruction"])
+
+    # === 力矩相關欄位（只有 TASKS 裡標 "extras": True 的任務才會記錄）==========
+    # 順序一律 [左 J1-J7, (左夾爪), 右 J1-J7, (右夾爪)]，與 ALL_JOINT_NAMES 對齊。
+    #   observation.effort            16 維：手臂 J1-J7 為 DM 馬達回授力矩（Nm），
+    #                                  夾爪為 XL430 Present Load 原始讀值（0.1% 單位，非 Nm）
+    #   observation.velocity          14 維：手臂 J1-J7 角速度（rad/s）
+    #   observation.follower_target   14 維：bridge 實際送給馬達的目標角（rad，濾波/限速後）
+    #                                  與實測角的差 ≈ 力矩 / Kp（本系統無重力補償、純 PD）
+    #   observation.gripper_overcurrent 2 維：夾爪過載凍結旗標（0/1）
+    # ⚠ 鍵名以 "observation." 開頭：訓練「無力矩」基準模型前，請先印出 policy 的
+    #   input_features，確認這些欄位沒有被自動帶入。
+    RECORD_EXTRAS = bool(_T.get("extras", False))
+    ARM_JOINT_NAMES = [n for n in ALL_JOINT_NAMES if not n.endswith("gripper")]
+    EXTRA_FEATURES = {
+        "observation.effort":              [n + "_effort" for n in ALL_JOINT_NAMES],
+        "observation.velocity":            [n + "_vel" for n in ARM_JOINT_NAMES],
+        "observation.follower_target":     [n + "_target" for n in ARM_JOINT_NAMES],
+        "observation.gripper_overcurrent": ["left_gripper_overcurrent",
+                                            "right_gripper_overcurrent"],
+    }
 
     # === 雙機收集：桌機 writer service 的預設位址（host:port）====================
     # 筆電端連這台桌機；可用 --server 覆寫。桌機端 bind 用 --bind（預設 0.0.0.0:此port）。
@@ -263,6 +315,40 @@ def recv_obj(sock):
 # LeRobot 資料集封裝（只有桌機 writer service 會用到）
 # ==========================================
 
+def probe_video_encoder(name, size=256):
+    """實際用 PyAV 編幾張空白影格，確認這台機器上 `name` 真的能用。
+
+    回傳 True（可用）/ False（不可用）/ None（無法判斷，例如沒裝 av 或 name='auto'）。
+
+    為什麼要真的編，而不是查清單：hevc_nvenc 這個名字在沒有 NVIDIA 驅動的機器上
+    照樣「存在」於 ffmpeg 裡，要等到 open 時才會失敗 —— 也就是錄完一整集、按下
+    儲存的那一刻。那時候才發現就是一集資料白錄。
+    """
+    if not name or name == "auto":
+        return None
+    try:
+        import av
+        from fractions import Fraction
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        ctx = av.CodecContext.create(name, "w")
+        ctx.width = size
+        ctx.height = size
+        ctx.pix_fmt = "yuv420p"
+        ctx.time_base = Fraction(1, 20)
+        ctx.framerate = Fraction(20, 1)
+        rgb = np.zeros((size, size, 3), dtype=np.uint8)
+        for i in range(3):
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24").reformat(format="yuv420p")
+            frame.pts = i
+            ctx.encode(frame)
+        ctx.encode(None)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 # 相容新舊匯入路徑（2025 後移除了 `common` 層級）。延遲到桌機端 import 才觸發，
 # 筆電端只 import Config / jpeg 工具時不需要 lerobot。
 def _load_lerobot_dataset():
@@ -295,6 +381,9 @@ class LeRobotWriter:
         # 不帶則沿用 Config 預設，收資料端行為不變。
         self.joint_names = list(joint_names) if joint_names else list(Config.ALL_JOINT_NAMES)
         self.fps = int(fps) if fps else Config.TARGET_FPS
+        # 這個資料集實際要寫的額外欄位：新建時依 Config.RECORD_EXTRAS 決定，
+        # 載入既有資料集時以 info.json 裡實際存在的欄位為準（舊資料集 → 空）。
+        self.extra_keys = []
         self.dataset = self._open_or_create()
 
         # 偵測 add_frame / save_episode 是否接受 task 參數（版本差異）
@@ -314,6 +403,13 @@ class LeRobotWriter:
                 "names": self.joint_names,
             },
         }
+        for key in self.extra_keys:
+            names = Config.EXTRA_FEATURES[key]
+            features[key] = {
+                "dtype": "float32",
+                "shape": (len(names),),
+                "names": names,
+            }
         for key in self.camera_keys:
             features[f"observation.images.{key}"] = {
                 "dtype": "video",
@@ -324,15 +420,33 @@ class LeRobotWriter:
 
     @staticmethod
     def _resolve_supported_codec(vcodec):
-        """檢查此 lerobot 版本是否認得 vcodec；不認得就退回 "auto"（安全保底）。"""
+        """挑一個「lerobot 認得」且「這台機器真的編得出來」的編碼器。
+
+        依序嘗試 vcodec → Config.VIDEO_CODEC_FALLBACKS，第一個通過的就用。
+        兩項都檢查是因為它們會各自失敗：lerobot 版本不認得名字（建立資料集時就報錯），
+        或名字合法但硬體不支援（錄完按儲存才報錯）。
+        """
         try:
-            from lerobot.datasets.video_utils import VALID_VIDEO_CODECS
-        except Exception:  # noqa: BLE001  取不到清單就不擋，交給 lerobot 自己驗
-            return vcodec
-        if vcodec in VALID_VIDEO_CODECS:
-            return vcodec
-        print(f"[writer] 此 lerobot 版本不支援編碼器 '{vcodec}'（合法：{sorted(VALID_VIDEO_CODECS)}），"
-              f"改用 'auto'")
+            from lerobot.datasets.video_utils import VALID_VIDEO_CODECS as valid
+        except Exception:  # noqa: BLE001  取不到清單就不擋名字，只做實際試編
+            valid = None
+
+        candidates = [vcodec] + [c for c in Config.VIDEO_CODEC_FALLBACKS if c != vcodec]
+        for c in candidates:
+            if valid is not None and c not in valid:
+                print(f"[writer] lerobot 不接受編碼器 '{c}'，略過")
+                continue
+            works = probe_video_encoder(c)
+            if works is False:
+                print(f"[writer] 編碼器 '{c}' 在這台機器上無法使用（試編失敗），略過")
+                continue
+            if c != vcodec:
+                print(f"[writer] ⚠ 要求的 '{vcodec}' 不能用，改用 '{c}'。"
+                      f"（同一個資料集混用編碼器可以正常讀取，只是檔案大小不同）")
+            else:
+                print(f"[writer] 影像編碼器：{c}")
+            return c
+        print(f"[writer] ⚠ 候選編碼器 {candidates} 全部不可用，交給 lerobot 的 'auto'")
         return "auto"
 
     def _open_or_create(self):
@@ -371,6 +485,12 @@ class LeRobotWriter:
                 ]
                 if existing_cams:
                     self.camera_keys = existing_cams
+                self.extra_keys = [k for k in Config.EXTRA_FEATURES if k in dataset.features]
+                if self.extra_keys:
+                    print(f"[writer] 既有資料集含額外欄位：{self.extra_keys}")
+                elif Config.RECORD_EXTRAS:
+                    print("[writer] ⚠ 任務標了 extras，但既有資料集沒有這些欄位 → 不寫力矩。"
+                          "要記錄力矩請改用新的 dataset 目錄。")
                 return dataset
             except Exception as e:
                 print(f"載入失敗：{e}")
@@ -378,6 +498,9 @@ class LeRobotWriter:
                 raise
 
         print(f"建立新的 LeRobot 資料集：{self.root}")
+        self.extra_keys = list(Config.EXTRA_FEATURES) if Config.RECORD_EXTRAS else []
+        if self.extra_keys:
+            print(f"[writer] 新資料集含額外欄位：{self.extra_keys}")
         num_cams = max(len(self.camera_keys), 1)
         create_kwargs = dict(
             repo_id=self.repo_id,
@@ -439,6 +562,15 @@ class LeRobotWriter:
         if num_frames == 0:
             return 0
 
+        extras = episode_data.get('extras') or {}
+        for key in self.extra_keys:
+            seq = extras.get(key)
+            got = 0 if seq is None else len(seq)
+            if got != num_frames:
+                raise ValueError(
+                    f"資料集需要欄位 {key}，但這一集只有 {got}/{num_frames} 幀有值"
+                    f"——拒絕寫入（不默默補 0，避免污染力矩資料）")
+
         cam_buffers = {
             Config.LEFT_GRIPPER_CAM_KEY: episode_data['left_gripper_images'],
             Config.RIGHT_GRIPPER_CAM_KEY: episode_data['right_gripper_images'],
@@ -450,6 +582,8 @@ class LeRobotWriter:
                 "observation.state": np.asarray(states[i], dtype=np.float32),
                 "action": np.asarray(actions[i], dtype=np.float32),
             }
+            for key in self.extra_keys:
+                frame[key] = np.asarray(extras[key][i], dtype=np.float32)
             for key in self.camera_keys:
                 imgs = cam_buffers.get(key, [])
                 img = imgs[i] if i < len(imgs) else None
