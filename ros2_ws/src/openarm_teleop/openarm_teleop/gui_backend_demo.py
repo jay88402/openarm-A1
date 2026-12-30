@@ -58,6 +58,9 @@ class DemoMonitor:
     def beat(self):
         pass
 
+    def set_fill(self, arms, gripper_used):
+        self._fill = (tuple(arms), bool(gripper_used))
+
     def arm_effort(self):
         t = time.monotonic() - self.t0
         if not self._flags['arm']:
@@ -66,7 +69,8 @@ class DemoMonitor:
                 for s in ('L', 'R') for j in range(1, 8)}
 
     def latest_extras(self):
-        if not (self._flags['arm'] and self._flags['gripper']):
+        grip_used = getattr(self, '_fill', (None, True))[1]
+        if not self._flags['arm'] or (grip_used and not self._flags['gripper']):
             return None
         t = time.monotonic() - self.t0
         return {

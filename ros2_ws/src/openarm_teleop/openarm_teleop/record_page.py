@@ -197,8 +197,11 @@ class _EpisodeWriter:
 class RecordPage:
 
     def __init__(self, parent, monitor, task=None, demo=False,
-                 log=None, on_estop=None):
+                 log=None, on_estop=None, allow_missing_cameras=False, bypass=None):
         self.parent = parent
+        # 第三頁的相機 bypass：沒有相機也能錄，缺的畫面存成黑色
+        self.allow_missing_cameras = bool(allow_missing_cameras)
+        self.bypass = list(bypass or [])
         self.monitor = monitor
         self.demo = demo
         self._log = log or print
@@ -276,7 +279,14 @@ class RecordPage:
                 self._log(f'✗ 相機 {key} 開啟失敗：{cam.error}  ({path})')
 
         self.camera_keys = list(self.cameras.keys())
-        if not self.camera_keys:
+        if self.allow_missing_cameras:
+            # 資料集欄位固定用完整的三支相機，缺的那支 LeRobotWriter 會補黑畫面。
+            # 這樣有沒有接相機，寫出來的資料集結構都一樣，不會跟既有資料集衝突。
+            missing = [k for k in ordered if k not in self.cameras]
+            if missing:
+                self._log(f'⚠ 相機 bypass：{missing} 沒有開啟，錄製時存成黑色畫面')
+            self.camera_keys = list(ordered)
+        elif not self.camera_keys:
             raise RuntimeError(
                 '沒有偵測到任何相機，已中止（避免建立沒有影像的資料集）。\n'
                 '期望路徑（Config.USB_CAMERAS）：\n'
@@ -301,6 +311,15 @@ class RecordPage:
     # ==================================================================
 
     def _build(self):
+        if self.bypass:
+            # bypass 中錄的資料有欄位是 0 或黑畫面，一定要讓錄的人看見
+            tk.Label(self.parent,
+                     text='⚠ BYPASS 中：' + '、'.join(self.bypass) +
+                          '。略過的手臂 / 夾爪資料為 0，沒接的相機存成黑畫面，'
+                          '不建議混進正式資料集。',
+                     bg='#8a5a00', fg='white', font=('DejaVu Sans', 11, 'bold'),
+                     anchor=tk.W, padx=10, pady=6).pack(fill=tk.X, pady=(0, 6))
+
         top = tk.Frame(self.parent, bg=BG)
         top.pack(fill=tk.X)
 
@@ -354,7 +373,18 @@ class RecordPage:
         for seq, fn in (('<r>', self.toggle_recording), ('<R>', self.toggle_recording),
                         ('<s>', self.save_episode), ('<S>', self.save_episode),
                         ('<d>', self.discard_episode), ('<D>', self.discard_episode)):
-            self.parent.winfo_toplevel().bind(seq, lambda e, f=fn: f())
+            self.parent.winfo_toplevel().bind(seq, lambda e, f=fn: self._hotkey(e, f))
+
+    @staticmethod
+    def _hotkey(event, fn):
+        """在輸入框裡打字（例如第三頁的密碼、參數）時，R / S / D 不能被當成快捷鍵。"""
+        try:
+            cls = event.widget.winfo_class()
+        except Exception:
+            cls = ''
+        if cls in ('Entry', 'TEntry', 'TCombobox', 'Text', 'Spinbox', 'TSpinbox'):
+            return
+        fn()
 
     def _build_temps(self, parent):
         frame = ttk.LabelFrame(parent, text='溫度', padding=6)
@@ -759,6 +789,14 @@ class RecordPage:
         for key, canvas in self.canvases.items():
             cam = self.cameras.get(key)
             if cam is None:
+                if key not in self._photo_refs:
+                    w = max(canvas.winfo_width(), 1)
+                    h = max(canvas.winfo_height(), 1)
+                    canvas.delete('all')
+                    canvas.create_text(w // 2, h // 2, text='未連接\n（錄製時存成黑畫面）',
+                                       fill=FG_DIM, font=MONO, justify=tk.CENTER)
+                    if w > 20:
+                        self._photo_refs[key] = None   # 畫過一次就好
                 continue
             img = cam.latest()
             if img is None:

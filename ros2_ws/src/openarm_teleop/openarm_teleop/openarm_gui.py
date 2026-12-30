@@ -8,7 +8,7 @@ openarm_gui.py - OpenArm 雙臂遙操作主控 GUI
     python3 openarm_gui.py --check                         # 只做環境檢查
 
 ────────────────────────────────────────────────────────────────────────────
-兩頁式流程
+三頁式流程
 ────────────────────────────────────────────────────────────────────────────
 
   第一頁 硬體連接（依序解鎖，前一步沒過就按不下去）
@@ -20,6 +20,10 @@ openarm_gui.py - OpenArm 雙臂遙操作主控 GUI
 
   第二頁 錄製（五步全綠才解鎖）
       精簡版錄製介面 + 緊急停止 + 手臂/夾爪溫度
+
+  第三頁 設定 / 硬體狀態（隨時可進，要密碼）
+      bypass（單臂 / 不用夾爪 / 相機可缺）、安全與夾爪參數、裝置對應、
+      連上後各硬體的即時狀態。節點執行中只能看不能改。見 settings_page.py
 
 ★ 為什麼零位確認是安全閘門：
   bridge 一旦接合，follower 會去追 leader 的角度乘上 JOINT_MAPPING_SCALE
@@ -118,8 +122,9 @@ from tkinter import ttk
 
 from gui_backend import (
     CAN_INTERFACES, ProcessSupervisor, RosThread,
-    bring_up_can, can_interface_state, resolve_can_interfaces,
+    bring_up_can, can_interface_state, resolve_can_interfaces, resolve_can_map,
 )
+import gui_settings
 
 # ---- 配色 ----
 BG = '#1e1e1e'
@@ -270,7 +275,13 @@ class OpenArmGUI:
         self._pending = {}
         self._render_errors = {}
         self.record_page = None
+        self.settings_page = None
         self._loading_page2 = False
+        self._blink_n = 0
+        self._can_map = None        # 步驟③ 實際帶起的介面，步驟④ 原樣交給 bridge
+
+        # 第三頁的設定（bypass / 參數），每台電腦一份
+        self.settings, self._settings_msg = gui_settings.load()
 
         # 與 bridge.py 共用同一份 hardware_map.json，兩邊才會帶起同一組介面
         global _CAN_PAIR, _CAN_SRC
@@ -281,9 +292,7 @@ class OpenArmGUI:
                  '開啟 /dev/u2d2_leader，掃描 16 顆 Dynamixel（此時不發布任何指令）'),
             Step('zero', '② 零位確認', '確認零位',
                  '所有關節必須在零點附近，follower 才能從已知姿態開始'),
-            Step('can_up', '③ CAN 啟動', '帶起 CAN',
-                 f'ip link 帶起 左={_CAN_PAIR[0]} / 右={_CAN_PAIR[1]}'
-                 f'（只帶介面，馬達不會出力；來源：{_CAN_SRC}）'),
+            Step('can_up', '③ CAN 啟動', '帶起 CAN', self._can_detail()),
             Step('can_conn', '④ CAN 連接', '連接手臂與夾爪',
                  '啟動 bridge + gripper_node，等待全部馬達回報致能'),
             Step('engage', '⑤ 啟動遙操作', '開始跟隨',
@@ -299,6 +308,8 @@ class OpenArmGUI:
         else:
             self.ros = RosThread()
             self.monitor = self.ros.start()
+        self.monitor.set_fill(gui_settings.active_arms(self.settings),
+                              not self.settings['bypass']['gripper'])
 
         # ---- 視窗 ----
         self.root = tk.Tk()
@@ -311,6 +322,10 @@ class OpenArmGUI:
         self._configure_styles()
 
         self._build()
+        self.log_queue.put(f'設定：{self._settings_msg}')
+        items = gui_settings.bypass_items(self.settings)
+        if items:
+            self.log_queue.put(f'⚠ bypass 生效中：{"、".join(items)}')
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
         self.root.bind('<Escape>', lambda e: self.on_estop())
         self.root.after(UPDATE_MS, self._tick)
@@ -330,6 +345,45 @@ class OpenArmGUI:
                     font=('DejaVu Sans', 11, 'bold'))
 
     # ==================================================================
+    # 設定（第三頁）
+    # ==================================================================
+
+    def log(self, text):
+        self.log_queue.put(text)
+
+    def _can_detail(self):
+        arms = gui_settings.active_arms(self.settings)
+        cmap, src = resolve_can_map(arms)
+        names = '  '.join(f'{"左" if a == "left" else "右"}={cmap[a]}' for a in arms)
+        return f'ip link 帶起 {names}（只帶介面，馬達不會出力；來源：{src}）'
+
+    def _snap(self):
+        """monitor 的 snapshot 再套上 bypass 設定。所有判斷都用這個。"""
+        return gui_settings.apply_to_snapshot(self.monitor.snapshot(), self.settings)
+
+    def apply_settings(self, cfg):
+        """第三頁按「儲存並套用」後呼叫。只會在沒有節點執行時被呼叫。"""
+        self.settings = cfg
+        self.monitor.set_fill(gui_settings.active_arms(cfg), not cfg['bypass']['gripper'])
+        self._can_map = None
+        for step in self.steps:
+            step.state = PENDING
+            step.message = ''
+        self.step_by_key['can_up'].detail = self._can_detail()
+        try:
+            self.step_widgets['can_up']['detail'].config(
+                text=self.step_by_key['can_up'].detail)
+        except Exception:
+            pass
+        items = gui_settings.bypass_items(cfg)
+        diff = gui_settings.diff_from_defaults(cfg)
+        self.log('設定已套用。bypass：' + ('、'.join(items) if items else '無')
+                 + ('；參數：' + '、'.join(diff) if diff else '；參數：全部預設')
+                 + '。第一頁步驟已重設。')
+        if self.record_page is not None:
+            self.log('⚠ 錄製頁已經載入過，相機 bypass 要重開 GUI 才會生效')
+
+    # ==================================================================
     # 版面
     # ==================================================================
 
@@ -345,6 +399,13 @@ class OpenArmGUI:
         self.page2 = ttk.Frame(self.nb, padding=10)
         self.nb.add(self.page2, text='  ② 錄製  ', state='disabled')
         self._build_page2_placeholder(self.page2)
+
+        # 第三頁一開始就建好（只是被密碼畫面蓋住）。不要在切換分頁時才建，
+        # 那會踩到 <<NotebookTabChanged>> 的 segfault（見 _on_tab_changed）。
+        self.page3 = ttk.Frame(self.nb, padding=10)
+        self.nb.add(self.page3, text='  ③ 設定 / 硬體  ')
+        from settings_page import SettingsPage
+        self.settings_page = SettingsPage(self.page3, self)
 
         self.nb.bind('<<NotebookTabChanged>>', self._on_tab_changed)
 
@@ -389,6 +450,12 @@ class OpenArmGUI:
             bg='#424242', fg=FG_DIM, state=tk.DISABLED, height=2, width=15,
             command=self.on_release, takefocus=0)
         self.release_btn.pack(side=tk.RIGHT, padx=(0, 10))
+
+        # bypass / 參數已修改的警示列：平時隱藏，有就一直顯示在最上面
+        self.bypass_bar = tk.Label(self.root, text='', bg='#8a5a00', fg='white',
+                                   font=('DejaVu Sans', 11, 'bold'), anchor=tk.W,
+                                   padx=12, pady=4)
+        self._bypass_text = None
 
     # ---- 第一頁 ----
 
@@ -467,7 +534,7 @@ class OpenArmGUI:
                         command=lambda k=step.key: self.on_step(k))
         btn.pack(side=tk.RIGHT)
 
-        return {'mark': mark, 'title': title, 'msg': msg, 'btn': btn}
+        return {'mark': mark, 'title': title, 'detail': detail, 'msg': msg, 'btn': btn}
 
     def _build_zero_table(self, parent):
         header = tk.Frame(parent, bg=BG)
@@ -497,17 +564,26 @@ class OpenArmGUI:
             for mid, ang, ok in cells:
                 self.zero_cells[mid] = (ang, ok)
 
-        act = tk.Frame(parent, bg=BG)
-        act.pack(fill=tk.X, pady=(6, 0))
+        # ★ 「設為零點」做得醒目：leader 連上、但零位還沒通過時會閃爍，
+        #   避免在左下角被漏看。仍然要按兩次才會執行。
+        act = tk.Frame(parent, bg='#3a2a00', padx=8, pady=8,
+                       highlightthickness=2, highlightbackground=WARN)
+        act.pack(fill=tk.X, pady=(8, 0))
+        self.zero_act = act
         self.set_zero_btn = tk.Button(
-            act, text='把目前姿態設為零點', font=('DejaVu Sans', 10),
-            bg='#5a5a5a', fg=FG, state=tk.DISABLED, takefocus=0,
+            act, text='⚠  把目前姿態設為零點', font=('DejaVu Sans', 13, 'bold'),
+            bg='#5a4a20', fg='#b0a080', state=tk.DISABLED, takefocus=0,
+            width=22, height=2, relief=tk.RAISED, bd=3,
+            activebackground='#ffd54f', activeforeground='black',
             command=self.on_set_zero)
         self.set_zero_btn.pack(side=tk.LEFT)
-        tk.Label(act,
-                 text='只有在 leader 確實擺在收合姿態時才按 —— 這會把當前角度定義為 0。',
-                 bg=BG, fg=WARN, font=('DejaVu Sans', 9),
-                 anchor=tk.W).pack(side=tk.LEFT, padx=(10, 0))
+        self.zero_hint = tk.Label(
+            act,
+            text='只有在 leader 確實擺在收合姿態時才按 —— 這會把當前角度定義為 0。\n'
+                 '要按兩次才會執行。',
+            bg='#3a2a00', fg=WARN, font=('DejaVu Sans', 10, 'bold'),
+            anchor=tk.W, justify=tk.LEFT)
+        self.zero_hint.pack(side=tk.LEFT, padx=(12, 0))
 
     def _build_page2_placeholder(self, parent):
         self.page2_holder = parent
@@ -545,7 +621,8 @@ class OpenArmGUI:
         if self.demo:
             time.sleep(1.0)
             self.monitor.demo_set('leader', True)
-            return True, '模擬：16 顆馬達已連線'
+            n = len(gui_settings.leader_ids(self.settings))
+            return True, f'模擬：{n} 顆馬達已連線'
 
         ok, msg = self.supervisor.start(
             'leader', 'leader_publisher',
@@ -558,41 +635,43 @@ class OpenArmGUI:
         while time.monotonic() < deadline:
             if not self.supervisor.is_alive('leader'):
                 return False, 'leader_publisher 已結束（看右側輸出找原因）'
-            snap = self.monitor.snapshot()
+            snap = self._snap()
             ld = snap['leader']
             if ld['online'] and ld['motor_count'] >= ld['expected']:
-                return True, f'{ld["motor_count"]}/{ld["expected"]} 顆馬達已連線'
-            if ld['online'] and ld['motor_count'] > 0:
-                found = ld['motor_count']
+                note = '' if ld['expected'] == 16 else '（單臂，只檢查這一側）'
+                return True, f'{ld["motor_count"]}/{ld["expected"]} 顆馬達已連線{note}'
             time.sleep(0.2)
 
-        snap = self.monitor.snapshot()
-        got = snap['leader']['motor_count']
+        snap = self._snap()
+        ld = snap['leader']
+        got = ld['motor_count']
         if got == 0:
             return False, ('掃不到任何馬達 —— 檢查 /dev/u2d2_leader 是否存在'
                            '（跑 setup_u2d2_udev.py）、leader 電源是否開啟')
-        missing = [m for m in range(1, 17) if not snap['leader']['found'].get(m)]
-        return False, f'只掃到 {got}/16 顆，缺少 ID {missing}'
+        missing = [m for m in ld['active_ids'] if not ld['found'].get(m)]
+        return False, f'只掃到 {got}/{ld["expected"]} 顆，缺少 ID {missing}'
 
     # ---- ② 零位確認 ----
 
     def _step_zero(self):
         if self.demo:
             time.sleep(0.5)
-            return (True, '全部關節在容差內') if self.monitor.demo_zero_ok() \
-                else (False, '有關節超出容差')
+            ld = self._snap()['leader']
+            return (True, f'{len(ld["active_ids"])} 顆都在容差內') if ld['zero_ok'] \
+                else (False, '有關節超出容差（demo 開場故意讓 #3、#8 偏離）')
 
-        snap = self.monitor.snapshot()
+        snap = self._snap()
         ld = snap['leader']
         if not ld['online']:
             return False, 'leader 沒有在發布 /leader_status'
+        ids = ld['active_ids']
 
         tol = snap['zero_tolerance_deg']
 
         # ★ 先擋「讀不到」。leader 讀取失敗時角度一律填 0.0，如果這裡把讀不到的
         #   馬達略過，斷電的 leader 會呈現「16 顆全部剛好在 0°」而直接放行 ——
         #   畫面顯示完美對齊，實際上是完全沒有資料。這種假陽性比超出容差危險得多。
-        unreadable = [m for m in range(1, 17) if not ld['found'].get(m)]
+        unreadable = [m for m in ids if not ld['found'].get(m)]
         if unreadable:
             return False, (f'讀不到 {len(unreadable)} 顆馬達（ID {unreadable[:8]}）。\n'
                            f'角度欄位的 0.0° 是讀取失敗的填充值，不是真的在零位。\n'
@@ -600,9 +679,9 @@ class OpenArmGUI:
                            f'U2D2 是否鬆脫。')
 
         bad = [(mid, deg) for mid, deg in sorted(ld['angles_deg'].items())
-               if abs(deg) > tol]
+               if mid in ids and abs(deg) > tol]
         if not bad:
-            return True, f'全部 16 顆都在 ±{tol:.0f}° 內'
+            return True, f'全部 {len(ids)} 顆都在 ±{tol:.0f}° 內'
 
         detail = '  '.join(f'#{m}:{d:+.1f}°' for m, d in bad[:8])
         return False, (f'{len(bad)} 顆超出 ±{tol:.0f}°：{detail}\n'
@@ -614,29 +693,37 @@ class OpenArmGUI:
     def _step_can_up(self):
         if self.demo:
             time.sleep(0.8)
-            return True, '模擬：can4 / can5 已帶起'
+            cmap, _ = resolve_can_map(gui_settings.active_arms(self.settings))
+            self._can_map = cmap
+            return True, '模擬：' + ' / '.join(cmap.values()) + ' 已帶起'
 
         # 每次執行都重新解析：中途插拔或剛跑完 identify_hardware --assign 都能跟上
-        pair, src = resolve_can_interfaces()
-        if pair[0] == pair[1]:
-            return False, f'左右解析到同一個介面 {pair[0]}，對應表有誤（{src}）'
-        self.log_queue.put(f'CAN：左={pair[0]} 右={pair[1]}（{src}）')
+        arms = gui_settings.active_arms(self.settings)
+        cmap, src = resolve_can_map(arms)
+        if len(arms) == 2 and cmap['left'] == cmap['right']:
+            return False, f'左右解析到同一個介面 {cmap["left"]}，對應表有誤（{src}）'
+        self.log_queue.put('CAN：' + '  '.join(
+            f'{"左" if a == "left" else "右"}={cmap[a]}' for a in arms) + f'（{src}）')
         results = []
         all_ok = True
-        for name in pair:
-            ok, msg = bring_up_can(name, log=self.log_queue.put)
+        for side in arms:
+            ok, msg = bring_up_can(cmap[side], log=self.log_queue.put)
             results.append(msg)
             all_ok = all_ok and ok
+        self._can_map = cmap if all_ok else None
         return all_ok, '；'.join(results)
 
     # ---- ④ CAN 連接 ----
 
     def _step_can_conn(self):
+        use_gripper = not self.settings['bypass']['gripper']
         if self.demo:
             time.sleep(1.5)
             self.monitor.demo_set('arm', True)
-            self.monitor.demo_set('gripper', True)
-            return True, '模擬：14 顆手臂馬達 + 2 個夾爪已就緒'
+            self.monitor.demo_set('gripper', use_gripper)
+            snap = self._snap()
+            return True, (f'模擬：{snap["arm"]["expected"]} 顆手臂馬達已就緒，'
+                          + ('夾爪已就緒' if use_gripper else '夾爪 bypass'))
 
         # 重跑這一步時先關掉舊的節點再起新的。
         # ⚠ 這會讓手臂在 bridge 收尾後失去支撐，所以只有在手臂已經放回原點、
@@ -650,28 +737,41 @@ class OpenArmGUI:
             self.supervisor.stop('gripper')
             self.supervisor.stop('bridge')
 
+        # 參數用環境變數帶進去（第三頁的設定）；CAN 介面用步驟③ 實際帶起的那組
+        env = gui_settings.to_env(self.settings, 'bridge')
+        cmap = self._can_map or resolve_can_map(gui_settings.active_arms(self.settings))[0]
+        if 'left' in cmap:
+            env['OPENARM_CAN_LEFT'] = cmap['left']
+        if 'right' in cmap:
+            env['OPENARM_CAN_RIGHT'] = cmap['right']
         ok, msg = self.supervisor.start(
-            'bridge', 'bridge', [sys.executable, _script('bridge.py')])
+            'bridge', 'bridge', [sys.executable, _script('bridge.py')], extra_env=env)
         if not ok:
             return False, msg
-        ok, msg = self.supervisor.start(
-            'gripper', 'gripper_node', [sys.executable, _script('gripper_node.py')])
-        if not ok:
-            return False, msg
+        if use_gripper:
+            ok, msg = self.supervisor.start(
+                'gripper', 'gripper_node', [sys.executable, _script('gripper_node.py')],
+                extra_env=gui_settings.to_env(self.settings, 'gripper'))
+            if not ok:
+                return False, msg
+        else:
+            self.log_queue.put('夾爪 bypass：不啟動 gripper_node')
 
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             if not self.supervisor.is_alive('bridge'):
                 return False, 'bridge 已結束（看右側輸出找原因）'
-            snap = self.monitor.snapshot()
+            snap = self._snap()
             arm, grip = snap['arm'], snap['gripper']
             if arm['online'] and arm['init_done'] and arm['all_driving'] \
-                    and arm['count'] >= arm['expected'] and grip['both_online']:
+                    and arm['count'] >= arm['expected'] and grip['ready']:
+                g = '夾爪 bypass' if not use_gripper else (
+                    '夾爪就緒' if len(grip['required']) == 1 else '夾爪雙側就緒')
                 return True, (f'手臂 {arm["count"]}/{arm["expected"]} 顆致能，'
-                              f'夾爪雙側就緒，bridge 狀態 {arm["state"]}')
+                              f'{g}，bridge 狀態 {arm["state"]}')
             time.sleep(0.25)
 
-        snap = self.monitor.snapshot()
+        snap = self._snap()
         arm, grip = snap['arm'], snap['gripper']
         if not arm['online']:
             return False, 'bridge 沒有發布 /follower_arm_diag（CAN 是不是沒通？）'
@@ -679,8 +779,9 @@ class OpenArmGUI:
             dead = [f'{s}J{j}' for (s, j), d in sorted(arm['joints'].items())
                     if not d['driving']]
             return False, f'這些馬達未致能：{" ".join(dead) or "（未知）"}'
-        if not grip['both_online']:
-            off = [s for s, d in grip['sides'].items() if not d['online']]
+        if not grip['ready']:
+            off = [s for s in grip['required']
+                   if not (grip['sides'].get(s) or {}).get('online')]
             return False, f'夾爪未就緒：{off}（檢查 /dev/u2d2_gripper）'
         return False, '逾時，狀態不完整'
 
@@ -810,7 +911,7 @@ class OpenArmGUI:
                 self.monitor.beat()
             self._drain_log()
             self._expire_confirms()
-            snap = self.monitor.snapshot()
+            snap = self._snap()
         except Exception as e:
             self._render_error('snapshot', e)
             self.root.after(UPDATE_MS, self._tick)
@@ -827,7 +928,10 @@ class OpenArmGUI:
             ('steps', lambda: self._update_steps(snap)),
             ('zero_table', lambda: self._update_zero_table(snap)),
             ('page2_gate', lambda: self._update_page2_gate(snap)),
+            ('bypass_bar', lambda: self._update_bypass_bar(snap)),
             ('record_page', lambda: self.record_page and self.record_page.update(snap)),
+            ('settings_page', lambda: self._current_tab() == 2 and
+             self.settings_page.update(snap)),
         ):
             try:
                 fn()
@@ -877,7 +981,7 @@ class OpenArmGUI:
              snap['leader']['motor_count'] >= snap['leader']['expected'],
              'leader 失聯或馬達數不足'),
             ('can_conn', snap['arm']['online'] and snap['arm']['all_driving'] and
-             snap['gripper']['both_online'],
+             snap['gripper']['ready'],
              '手臂或夾爪異常'),
             ('engage', snap['arm']['state'] == 'ENGAGED' and not snap['estop'],
              '已脫離跟隨狀態'),
@@ -906,7 +1010,7 @@ class OpenArmGUI:
         if not ld['online']:
             self.lamps['leader'].config(text='離線', fg=FG_DIM)
         elif ld['motor_count'] < ld['expected']:
-            self.lamps['leader'].config(text=f'{ld["motor_count"]}/16', fg=WARN)
+            self.lamps['leader'].config(text=f'{ld["motor_count"]}/{ld["expected"]}', fg=WARN)
         else:
             self.lamps['leader'].config(
                 text='發布中' if ld['publishing'] else '待命', fg=OK)
@@ -914,14 +1018,16 @@ class OpenArmGUI:
         if not arm['online']:
             self.lamps['arm'].config(text='離線', fg=FG_DIM)
         elif arm['all_driving']:
-            self.lamps['arm'].config(text=f'{arm["count"]}/14', fg=OK)
+            self.lamps['arm'].config(text=f'{arm["count"]}/{arm["expected"]}', fg=OK)
         else:
             bad = arm['expected'] - sum(1 for j in arm['joints'].values() if j['driving'])
             self.lamps['arm'].config(text=f'{bad} 顆異常', fg=BAD)
 
-        if not grip['online']:
+        if not grip.get('required', True):
+            self.lamps['gripper'].config(text='BYPASS', fg=WARN)
+        elif not grip['online']:
             self.lamps['gripper'].config(text='離線', fg=FG_DIM)
-        elif grip['both_online']:
+        elif grip['ready']:
             self.lamps['gripper'].config(text='就緒', fg=OK)
         else:
             self.lamps['gripper'].config(text='異常', fg=BAD)
@@ -1015,8 +1121,7 @@ class OpenArmGUI:
 
             prev_done = prev_done and step.state == DONE
 
-        self.set_zero_btn.config(
-            state=tk.NORMAL if self.step_by_key['leader'].state == DONE else tk.DISABLED)
+        self._update_zero_button(snap)
 
         nxt = next((s for s in self.steps if s.state != DONE), None)
         arm = snap.get('arm', {})
@@ -1039,11 +1144,56 @@ class OpenArmGUI:
         else:
             self.hint_lbl.config(text=f'下一步：{nxt.title}', fg=FG_DIM)
 
+    def _update_zero_button(self, snap):
+        """leader 已連上、零位還沒通過時閃爍；其餘時候維持醒目的黃色。"""
+        usable = self.step_by_key['leader'].state == DONE and not snap['estop']
+        zero = self.step_by_key['zero']
+        if not usable:
+            self.set_zero_btn.config(state=tk.DISABLED, bg='#5a4a20', fg='#b0a080')
+            self.zero_act.config(highlightbackground='#5a4a20')
+            return
+        if 'setzero' in self._pending:
+            # 第一次按下後等確認：固定亮黃，不閃，免得看不清提示字
+            self.set_zero_btn.config(state=tk.NORMAL, bg='#ffd54f', fg='black')
+            self.zero_act.config(highlightbackground=BAD)
+            return
+        needs = zero.state in (PENDING, FAILED)
+        self._blink_n += 1
+        on = (self._blink_n // 3) % 2 == 0 if needs else True    # 約 0.45 秒換一次
+        self.set_zero_btn.config(state=tk.NORMAL,
+                                 bg=WARN if on else '#7a5a00',
+                                 fg='black' if on else 'white')
+        self.zero_act.config(highlightbackground=(WARN if on else BAD) if needs else WARN)
+
+    def _update_bypass_bar(self, snap):
+        items = snap.get('bypass') or []
+        diff = gui_settings.diff_from_defaults(self.settings)
+        bits = []
+        if items:
+            bits.append('BYPASS：' + '、'.join(items))
+        if diff:
+            bits.append('參數已修改：' + '、'.join(diff))
+        text = '⚠ ' + '    '.join(bits) if bits else ''
+        if text == self._bypass_text:
+            return
+        self._bypass_text = text
+        if text:
+            self.bypass_bar.config(text=text, bg='#8a5a00' if items else '#3a4a6a')
+            if not self.bypass_bar.winfo_ismapped():
+                self.bypass_bar.pack(fill=tk.X, padx=8, pady=(0, 6), before=self.nb)
+        elif self.bypass_bar.winfo_ismapped():
+            self.bypass_bar.pack_forget()
+
     def _update_zero_table(self, snap):
         ld = snap['leader']
         tol = snap['zero_tolerance_deg']
         angles, found = ld['angles_deg'], ld['found']
+        active = set(ld.get('active_ids') or range(1, 17))
         for mid, (ang_lbl, ok_lbl) in self.zero_cells.items():
+            if mid not in active:
+                ang_lbl.config(text='bypass', fg=FG_DIM)
+                ok_lbl.config(text='—', fg=FG_DIM)
+                continue
             if mid not in angles:
                 ang_lbl.config(text='---', fg=FG_DIM)
                 ok_lbl.config(text='—', fg=FG_DIM)
@@ -1084,15 +1234,24 @@ class OpenArmGUI:
 
         所以只登記一個 after_idle，等 Tk 把這輪事件處理完、回到 idle 才動手。
         """
-        try:
-            if self.nb.index(self.nb.select()) != 1:
-                return
-        except Exception:
+        idx = self._current_tab()
+        # 離開第三頁就上鎖（一樣排到 idle 才動 widget）
+        if idx != 2 and self.settings_page is not None and self.settings_page.unlocked:
+            self.root.after_idle(lambda: self.settings_page.lock('離開設定頁，自動上鎖'))
+        if idx == 2 and self.settings_page is not None and not self.settings_page.unlocked:
+            self.root.after_idle(self.settings_page.pw_entry.focus_set)
+        if idx != 1:
             return
         if self.record_page is not None or self._loading_page2:
             return
         self._loading_page2 = True
         self.root.after_idle(self._load_record_page)
+
+    def _current_tab(self):
+        try:
+            return self.nb.index(self.nb.select())
+        except Exception:
+            return -1
 
     def _load_record_page(self):
         try:
@@ -1104,7 +1263,9 @@ class OpenArmGUI:
             self.record_page = RecordPage(holder, self.monitor,
                                           task=self.task, demo=self.demo,
                                           log=self.log_queue.put,
-                                          on_estop=self.on_estop)
+                                          on_estop=self.on_estop,
+                                          allow_missing_cameras=self.settings['bypass']['cameras'],
+                                          bypass=gui_settings.bypass_items(self.settings))
             self.log_queue.put('錄製頁已載入')
         except Exception as e:
             import traceback

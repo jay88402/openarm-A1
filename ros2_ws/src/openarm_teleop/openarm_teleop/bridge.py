@@ -191,21 +191,37 @@ COMMAND_SMOOTH_ALPHA = 1.0  # 1.0 = 不濾波（有斜率限制器把關，通�
 # HOLD 並要求重新對位才再接合 —— 這是刻意的安全行為，但會讓部署中途停下。
 # 部署時要放寬就用環境變數，不要改這裡的預設值：
 #   OPENARM_CMD_TIMEOUT=1.0 ros2 launch openarm_bringup deploy_smolvla.launch.py ...
-COMMAND_TIMEOUT = float(os.environ.get('OPENARM_CMD_TIMEOUT', '0.3'))
+def _env_float(name, default, lo, hi):
+    """讀環境變數並限制在合理範圍。openarm_gui 第三頁的設定就是用這些變數帶進來的。
+    格式錯或超出範圍時用預設值 / 夾在邊界，不會讓 bridge 起不來。"""
+    raw = os.environ.get(name)
+    if raw is None or raw == '':
+        return default
+    try:
+        v = float(raw)
+    except ValueError:
+        print(f"⚠ {name}={raw!r} 不是數字，改用預設 {default}")
+        return default
+    if not (lo <= v <= hi):
+        print(f"⚠ {name}={v} 超出範圍 {lo}~{hi}，已夾到邊界")
+    return min(max(v, lo), hi)
+
+
+COMMAND_TIMEOUT = _env_float('OPENARM_CMD_TIMEOUT', 0.3, 0.05, 5.0)
 
 # 單顆馬達超過此秒數沒有回授 → 視為離線（不拿其 pos 當任何依據）
 FEEDBACK_TIMEOUT = 0.15
 
 # --- 對位後才接合 ---
 REQUIRE_POSITION_MATCH = True   # 設 False 可回到「有指令就直接跟」的舊行為
-ENGAGE_MATCH_TOL_DEG = 15.0     # 每個關節的對位容差（follower 座標系）
+ENGAGE_MATCH_TOL_DEG = _env_float('OPENARM_MATCH_TOL', 15.0, 2.0, 45.0)  # 每個關節的對位容差（follower 座標系）
 ENGAGE_RAMP_S = 1.0             # 接合後前幾秒使用低速上限
 
 # --- 速度上限（斜率限制器）---
 # 正常上限設得寬鬆，只攔截真正的異常跳變（丟包後的爆發、leader 讀值錯誤）；
 # 接合期間用低速上限，讓收斂過程是「緩慢移動」而不是「彈過去」。
-MAX_JOINT_SPEED_DEG_S = 400.0
-ENGAGE_SPEED_DEG_S = 30.0
+MAX_JOINT_SPEED_DEG_S = _env_float('OPENARM_MAX_SPEED', 400.0, 20.0, 800.0)
+ENGAGE_SPEED_DEG_S = _env_float('OPENARM_ENGAGE_SPEED', 30.0, 5.0, 120.0)
 JOINT_SPEED_OVERRIDE_DEG_S = {
     # 需要個別放慢的關節寫在這裡，例如：
     # 1: 200.0,
@@ -248,6 +264,21 @@ JOINT_LIMITS_DEG = {
 }
 
 ARM_JOINT_IDS = tuple(range(1, 8))   # 本節點負責 J1-J7
+
+
+def _active_arms():
+    """OPENARM_ARMS=both|left|right。單臂模式只開一條 CAN、只控制那一側。"""
+    v = (os.environ.get('OPENARM_ARMS') or 'both').strip().lower()
+    if v in ('left', 'l'):
+        return ('left',)
+    if v in ('right', 'r'):
+        return ('right',)
+    if v not in ('both', ''):
+        print(f"⚠ OPENARM_ARMS={v!r} 無效（應為 both / left / right），使用 both")
+    return ('left', 'right')
+
+
+ACTIVE_ARMS = _active_arms()
 
 # ==========================================
 # DAMIAO 狀態碼（回授 data[0] 的高 4 bit）
@@ -608,51 +639,71 @@ class DualArmBridge(Node):
         # 對調 —— 症狀是「動 leader 右手，follower 左手在動」。所以優先查
         # identify_hardware 的對應表（綁裝置序號），解不開才退回寫死的編號。
         left_iface, right_iface = LEFT_CAN_INTERFACE, RIGHT_CAN_INTERFACE
-        try:
-            from identify_hardware import resolve_can
-            resolved, basis = resolve_can()
-            if resolved:
-                left_iface, right_iface = resolved['left'], resolved['right']
-                print(f"✓ CAN 對應表：左={left_iface} (依據 {basis['left']})  "
-                      f"右={right_iface} (依據 {basis['right']})")
-                if 'port' in basis.values():
-                    print("  ⚠ 有一側是靠 USB 實體埠比對的，換孔或換電腦會失效。"
-                          "跑 identify_hardware.py --check 看細節。")
-            else:
-                print(f"ｉ 沒有可用的 CAN 對應表，使用預設 {left_iface}/{right_iface}")
-                print("  建議跑：python3 identify_hardware.py --assign")
-        except Exception as e:
-            print(f"ｉ 對應表解析略過（{e}），使用預設 {left_iface}/{right_iface}")
+        env_l = os.environ.get('OPENARM_CAN_LEFT')
+        env_r = os.environ.get('OPENARM_CAN_RIGHT')
+        if env_l or env_r:
+            # openarm_gui 會把它在步驟③ 帶起的介面直接傳進來，兩邊保證用同一組
+            left_iface = env_l or left_iface
+            right_iface = env_r or right_iface
+            print(f"✓ CAN 介面由啟動者指定：左={left_iface}  右={right_iface}")
+        else:
+            try:
+                from identify_hardware import resolve_can
+                resolved, basis = resolve_can()
+                if resolved:
+                    left_iface, right_iface = resolved['left'], resolved['right']
+                    print(f"✓ CAN 對應表：左={left_iface} (依據 {basis['left']})  "
+                          f"右={right_iface} (依據 {basis['right']})")
+                    if 'port' in basis.values():
+                        print("  ⚠ 有一側是靠 USB 實體埠比對的，換孔或換電腦會失效。"
+                              "跑 identify_hardware.py --check 看細節。")
+                else:
+                    print(f"ｉ 沒有可用的 CAN 對應表，使用預設 {left_iface}/{right_iface}")
+                    print("  建議跑：python3 identify_hardware.py --assign")
+            except Exception as e:
+                print(f"ｉ 對應表解析略過（{e}），使用預設 {left_iface}/{right_iface}")
+
+        ifaces = {'left': left_iface, 'right': right_iface}
+        if ACTIVE_ARMS != ('left', 'right'):
+            print(f"★ 單臂模式：只使用{'左' if ACTIVE_ARMS == ('left',) else '右'}臂"
+                  f"（OPENARM_ARMS）")
 
         print("\n步驟 1: 自動設定 CAN 介面")
         print("-" * 70)
-        if not setup_can_interface(left_iface):
-            print(f"\n✗ {left_iface} 設定失敗")
-            sys.exit(1)
-        if not setup_can_interface(right_iface):
-            print(f"\n✗ {right_iface} 設定失敗")
-            sys.exit(1)
+        for side in ACTIVE_ARMS:
+            if not setup_can_interface(ifaces[side]):
+                print(f"\n✗ {ifaces[side]} 設定失敗")
+                sys.exit(1)
 
         print("=" * 70)
         print("步驟 2: 啟動 Bridge")
         print("-" * 70)
 
+        buses = {}
         try:
-            left_bus = can.interface.Bus(channel=left_iface, interface='socketcan')
-            right_bus = can.interface.Bus(channel=right_iface, interface='socketcan')
+            for side in ACTIVE_ARMS:
+                buses[side] = can.interface.Bus(channel=ifaces[side], interface='socketcan')
             print("✓ CAN 介面已開啟")
         except Exception as e:
             print(f"✗ CAN 介面開啟失敗: {e}")
+            for b in buses.values():
+                try:
+                    b.shutdown()
+                except Exception:
+                    pass
             raise
 
         self.left_iface, self.right_iface = left_iface, right_iface
 
-        self.left = ArmSide('left', 'L', left_bus, ARM_JOINT_IDS)
-        self.right = ArmSide('right', 'R', right_bus, ARM_JOINT_IDS)
-        self.arms = (self.left, self.right)
+        # 沒使用的那一側是 None；所有迴圈都走 self.arms，只有少數地方需要判斷
+        self.left = ArmSide('left', 'L', buses['left'], ARM_JOINT_IDS) \
+            if 'left' in buses else None
+        self.right = ArmSide('right', 'R', buses['right'], ARM_JOINT_IDS) \
+            if 'right' in buses else None
+        self.arms = tuple(a for a in (self.left, self.right) if a is not None)
 
-        for arm, iface in ((self.left, left_iface), (self.right, right_iface)):
-            arm.init_motors(iface)
+        for arm in self.arms:
+            arm.init_motors(ifaces[arm.name])
 
         # 軟體極限（轉弧度）
         self.joint_limits_rad = {
@@ -758,7 +809,9 @@ class DualArmBridge(Node):
         print("Bridge 已啟動")
         print("=" * 70)
         print(f"訂閱          : /arm_command (J1-J7 交錯順序)")
-        print(f"CAN 介面      : 左={self.left_iface}  右={self.right_iface}")
+        print(f"CAN 介面      : " + "  ".join(
+            f"{'左' if a.name == 'left' else '右'}={self.left_iface if a.name == 'left' else self.right_iface}"
+            for a in self.arms))
         print(f"控制頻率      : {CONTROL_RATE} Hz    狀態發布: {STATE_PUBLISH_RATE} Hz")
         print(f"PD 增益範例   : J1 Kp={FOLLOWER_GAINS[1][0]} Kd={FOLLOWER_GAINS[1][1]}")
         print(f"指令逾時      : {COMMAND_TIMEOUT}s → 鎖存目標並退回 HOLD")
@@ -800,16 +853,20 @@ class DualArmBridge(Node):
             if not cfg or not cfg[1]:
                 continue
             scale = JOINT_MAPPING_SCALE.get(can_id, 1.0)
-            left_targets[can_id] = self._clamp(
-                can_id, left_pos[can_id - 1] * scale, self.left)
-            right_targets[can_id] = self._clamp(
-                can_id, right_pos[can_id - 1] * scale, self.right)
+            if self.left is not None:
+                left_targets[can_id] = self._clamp(
+                    can_id, left_pos[can_id - 1] * scale, self.left)
+            if self.right is not None:
+                right_targets[can_id] = self._clamp(
+                    can_id, right_pos[can_id - 1] * scale, self.right)
 
         # callback 只更新「leader 想要的目標」；濾波、斜率限制、實際下發
         # 全部留給控制執行緒，確保它們以固定週期執行（速度計算才有意義）。
         with self._lock:
-            self.left.leader_targets = left_targets
-            self.right.leader_targets = right_targets
+            if self.left is not None:
+                self.left.leader_targets = left_targets
+            if self.right is not None:
+                self.right.leader_targets = right_targets
             if self.enable_gui:
                 self.leader_raw['left'] = {
                     cid: left_pos[cid - 1] for cid in ARM_JOINT_IDS}
@@ -940,28 +997,30 @@ class DualArmBridge(Node):
         state_code = {STATE_INIT: 0, STATE_HOLD: 1, STATE_ENGAGED: 2,
                       STATE_ESTOP: 3, STATE_RECOVER: 4}.get(self.state, -1)
 
-        drops = []
+        drops = {'L': 0.0, 'R': 0.0}
         for arm in self.arms:
             d = sum(m.tx_drops_all for m in arm.motors.values())
             t = sum(m.tx_total_all for m in arm.motors.values())
-            drops.append(100.0 * d / t if t else 0.0)
+            drops[arm.tag] = 100.0 * d / t if t else 0.0
 
         cyc = self.cycle_stats(1.0 / CONTROL_RATE)
         names += ['state', 'init_done', 'estop', 'cmd_age_ms',
                   'L_txdrop_pct', 'R_txdrop_pct', 'needs_recovery',
                   'match_tol_deg', 'match_required',
                   'loop_hz', 'loop_worst_ms', 'loop_work_ms', 'loop_overrun_pct',
-                  'loop_target_hz']
+                  'loop_target_hz', 'arm_left', 'arm_right']
         values += [float(state_code),
                    1.0 if self.init_done else 0.0,
                    1.0 if estop else 0.0,
                    cmd_age * 1000.0,
-                   drops[0], drops[1],
+                   drops['L'], drops['R'],
                    1.0 if self.needs_recovery else 0.0,
                    float(ENGAGE_MATCH_TOL_DEG),
                    1.0 if REQUIRE_POSITION_MATCH else 0.0,
                    cyc['hz'], cyc['worst_gap_ms'], cyc['work_ms'],
-                   cyc['overrun_pct'], float(CONTROL_RATE)]
+                   cyc['overrun_pct'], float(CONTROL_RATE),
+                   1.0 if self.left is not None else 0.0,
+                   1.0 if self.right is not None else 0.0]
 
         msg.name = names
         msg.position = values
@@ -1432,6 +1491,8 @@ class DualArmBridge(Node):
         for arm, state_pub, cmd_pub in (
                 (self.left, self.left_state_pub, self.left_command_pub),
                 (self.right, self.right_state_pub, self.right_command_pub)):
+            if arm is None:
+                continue
 
             names = [f'follower_{arm.name}_joint{i}' for i in range(1, 9)]
 

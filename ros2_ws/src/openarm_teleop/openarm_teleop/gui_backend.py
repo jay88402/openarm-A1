@@ -109,6 +109,35 @@ def resolve_can_interfaces():
     except Exception as e:
         return CAN_INTERFACES, f'對應表略過（{e}），使用預設編號'
 
+def resolve_can_map(arms=('left', 'right')):
+    """回傳 ({'left': 介面, 'right': 介面}, 說明)，只包含 arms 指定的側。
+
+    單臂模式只需要解出一側；解不出的那側退回預設編號（左 can4、右 can5）。
+    """
+    default = dict(zip(('left', 'right'), CAN_INTERFACES))
+    try:
+        from identify_hardware import resolve_can
+        resolved, basis = resolve_can(partial=True)
+        resolved = resolved or {}
+    except Exception as e:
+        resolved, basis = {}, {}
+        note = f'對應表略過（{e}）'
+    else:
+        note = None
+    out, bits = {}, []
+    for side in arms:
+        if side in resolved:
+            out[side] = resolved[side]
+            bits.append(f'{"左" if side == "left" else "右"}依 {basis.get(side)}')
+        else:
+            out[side] = default[side]
+            bits.append(f'{"左" if side == "left" else "右"}用預設')
+    src = '對應表（' + '、'.join(bits) + '）'
+    if note:
+        src = note + '，' + src
+    return out, src
+
+
 EXPECTED_LEADER_MOTORS = 16
 EXPECTED_ARM_JOINTS = 7          # 每側 J1-J7
 
@@ -484,6 +513,9 @@ class SystemMonitorNode(Node):
         self._stamps = {}
         self._estop = False
         self._leader_enabled = False
+        # bypass：錄製時沒使用的手臂 / 夾爪補 0（由 GUI 依第三頁設定呼叫 set_fill）
+        self._fill_arms = ('left', 'right')
+        self._fill_gripper = True
 
         lat = latched_qos()
         self.estop_pub = self.create_publisher(Bool, '/estop', lat)
@@ -607,6 +639,13 @@ class SystemMonitorNode(Node):
         if announce:
             self.get_logger().info(
                 f'leader 發布 {"啟用" if enabled else "停用"}')
+
+    def set_fill(self, arms, gripper_used):
+        """告訴錄製路徑哪些硬體有在用。沒在用的那部分在 state / action 裡補 0，
+        不會因為少一側的 topic 就整幀丟掉。"""
+        with self._lock:
+            self._fill_arms = tuple(arms)
+            self._fill_gripper = bool(gripper_used)
 
     def request_leader_zero(self):
         self.leader_zero_pub.publish(Empty())
@@ -773,7 +812,14 @@ class SystemMonitorNode(Node):
             grip_state = self._data['gripper_state']
             arm_cmd = self._data['arm_command']
             grip_cmd = self._data['gripper_command']
+            arms = self._fill_arms
 
+        # 單臂模式：沒使用的那側 bridge 不會發 state，用 0 補
+        zero8 = ([], [0.0] * 8)
+        if left is None and 'left' not in arms:
+            left = zero8
+        if right is None and 'right' not in arms:
+            right = zero8
         if left is None or right is None or arm_cmd is None:
             return None, None
 
@@ -789,9 +835,14 @@ class SystemMonitorNode(Node):
                 list(rp[:7]) + [gs.get('right_gripper', 0.0)]
 
         # /arm_command 是交錯的 [L1,R1,...,L7,R7]
-        ap = arm_cmd[1]
+        ap = list(arm_cmd[1])
         if len(ap) < 14:
             return None, None
+        # 沒使用的那側 leader 可能沒接，讀值是 0 或雜訊，統一歸 0
+        for side, off in (('left', 0), ('right', 1)):
+            if side not in arms:
+                for i in range(off, 14, 2):
+                    ap[i] = 0.0
         gc = by_name(grip_cmd)
         action = [ap[i] for i in range(0, 14, 2)] + \
                  [gc.get('openarm_left_finger_joint1', 0.0)] + \
@@ -830,8 +881,12 @@ class SystemMonitorNode(Node):
             [左 J1-J7 (Nm), 左夾爪負載 (XL430 raw), 右 J1-J7 (Nm), 右夾爪負載]
         夾爪負載需要 gripper_node 在 /follower_gripper_state 的 effort 欄位發布。
         """
-        keys = ('left_state', 'right_state', 'gripper_state',
-                'left_command', 'right_command', 'gripper_diag')
+        with self._lock:
+            arms, grip_used = self._fill_arms, self._fill_gripper
+        # bypass 的部分不要求新鮮度，下面補 0
+        keys = [f'{a}_state' for a in arms] + [f'{a}_command' for a in arms]
+        if grip_used:
+            keys += ['gripper_state', 'gripper_diag']
         now = time.monotonic()
         with self._lock:
             if any(now - self._stamps.get(k, -1e9) > self.EXTRAS_MAX_AGE_S for k in keys):
@@ -841,17 +896,29 @@ class SystemMonitorNode(Node):
             lc, rc = self._data['left_command'], self._data['right_command']
             diag = dict(self._data['gripper_diag'])
 
-        if not (l and r and g and gs and lc and rc):
+        z7 = [0.0] * 7
+        if 'left' not in arms:
+            l, lc = (z7, z7), ([], z7)
+        if 'right' not in arms:
+            r, rc = (z7, z7), ([], z7)
+        if not (l and r and lc and rc):
             return None
         (lv, le), (rv, re_) = l, r
         if min(len(lv), len(le), len(rv), len(re_), len(lc[1]), len(rc[1])) < 7:
             return None
-        # 夾爪 effort 必須與 name 一一對應（舊版 gripper_node 不發 effort → 這裡擋下）
-        if len(g[1]) != len(gs[0]):
-            return None
-        g_eff = dict(zip(gs[0], g[1]))
-        if 'left_gripper' not in g_eff or 'right_gripper' not in g_eff:
-            return None
+
+        if grip_used:
+            if not (g and gs):
+                return None
+            # 夾爪 effort 必須與 name 一一對應（舊版 gripper_node 不發 effort → 這裡擋下）
+            if len(g[1]) != len(gs[0]):
+                return None
+            g_eff = dict(zip(gs[0], g[1]))
+            if 'left_gripper' not in g_eff or 'right_gripper' not in g_eff:
+                return None
+        else:
+            g_eff = {'left_gripper': 0.0, 'right_gripper': 0.0}
+            diag = {}
 
         return {
             'observation.effort': list(le[:7]) + [g_eff['left_gripper']] +

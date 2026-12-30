@@ -371,8 +371,11 @@ def _match(entry, candidates, node_key):
     return None, None
 
 
-def resolve_can(strict=False):
-    """回傳 {'left': 'can4', 'right': 'can5'}。解不開時回退到預設編號。"""
+def resolve_can(strict=False, partial=False):
+    """回傳 {'left': 'can4', 'right': 'can5'}。解不開時回 (None, basis)。
+
+    partial=True 時只要解得出任何一側就回傳（單臂模式用），缺的那側不會出現在 dict 裡。
+    """
     data = load_map()
     ifaces = list_can_interfaces()
     out, basis = {}, {}
@@ -381,7 +384,9 @@ def resolve_can(strict=False):
         if hit:
             out[side] = hit['name']
             basis[side] = field
-    if len(out) == 2 and out['left'] != out['right']:
+    if len(out) == 2 and out['left'] == out['right']:
+        out, basis = {}, {}
+    if len(out) == 2 or (partial and out):
         return out, basis
     if strict:
         raise RuntimeError(
@@ -404,6 +409,33 @@ def resolve_cameras(strict=False):
         missing = [k for k in CAMERA_KEYS if k not in out]
         raise RuntimeError(f'相機 {missing} 無法解析。跑 --assign 重建對應表。')
     return out, basis
+
+
+def set_mapping(can=None, cameras=None):
+    """直接指定對應（openarm_gui 第三頁用），不必走拔插流程。
+
+    can     = {'left': list_can_interfaces() 的某一項, 'right': ...}
+    cameras = {'side': list_cameras() 的某一項, 'left_gripper': None, ...}
+              值為 None 代表從對應表移除該項。
+    只會改到有傳進來的鍵，其餘保留。寫到本機專用的那份。回傳寫入的路徑。
+    """
+    data = load_map()
+    for side, item in (can or {}).items():
+        if side not in ARM_KEYS:
+            raise ValueError(f'未知的手臂 {side}')
+        if item is None:
+            data['can'].pop(side, None)
+        else:
+            data['can'][side] = _entry_from(item, 'can')
+    for key, item in (cameras or {}).items():
+        if key not in CAMERA_KEYS:
+            raise ValueError(f'未知的相機 {key}')
+        if item is None:
+            data['cameras'].pop(key, None)
+        else:
+            data['cameras'][key] = _entry_from(item, 'camera')
+    save_map(data)
+    return MAP_PATH
 
 
 # ==========================================
