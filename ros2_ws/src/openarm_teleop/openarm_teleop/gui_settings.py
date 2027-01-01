@@ -16,6 +16,8 @@ import json
 import os
 import socket
 
+VERSION = 'A1-v4'
+
 # ---- 密碼 ----
 # 只存雜湊，不存明文。要換密碼：
 #   python3 -c "import hashlib;print(hashlib.sha256(b'openarm-settings:' + b'新密碼').hexdigest())"
@@ -53,7 +55,17 @@ DEFAULTS = {
         'load_threshold': 350,      # 過載凍結門檻（Present Load，滿量程 1000）
         'oc_protect': True,         # 過載凍結開關
     },
+    # 相機方向（相機頁設定）。側面相機預設轉 180°，跟原版 collect_gui.py 和
+    # 部署端 arm_io.py 一樣。改了這裡，部署端也要改成一樣，不然訓練和推論看到的畫面方向不同。
+    'cameras': {
+        'left_gripper': 'none',
+        'right_gripper': 'none',
+        'side': 'rot180',
+    },
 }
+
+ORIENT_CHOICES = ('none', 'rot180', 'hflip', 'vflip')
+ORIENT_LABELS = {'none': '不翻轉', 'rot180': '旋轉180°', 'hflip': '左右鏡像', 'vflip': '上下翻轉'}
 
 # (最小, 最大, 型別, 顯示名稱, 單位)
 LIMITS = {
@@ -116,6 +128,14 @@ def validate(data):
 
     if 'oc_protect' in (data.get('gripper') or {}):
         out['gripper']['oc_protect'] = bool(data['gripper']['oc_protect'])
+
+    for key, mode in (data.get('cameras') or {}).items():
+        if key not in out['cameras']:
+            continue
+        if mode in ORIENT_CHOICES:
+            out['cameras'][key] = mode
+        else:
+            errors.append(f'相機 {key} 的方向 {mode!r} 無效')
 
     s = out['safety']
     if s['engage_speed_deg_s'] > s['max_speed_deg_s']:
@@ -211,6 +231,9 @@ def diff_from_defaults(cfg):
             out.append(f'{label}={cfg[group][key]:g}{unit}')
     if cfg['gripper']['oc_protect'] != DEFAULTS['gripper']['oc_protect']:
         out.append('過載凍結=' + ('開' if cfg['gripper']['oc_protect'] else '關'))
+    for key, mode in cfg['cameras'].items():
+        if mode != DEFAULTS['cameras'][key]:
+            out.append(f'{key} 相機={ORIENT_LABELS[mode]}')
     return out
 
 

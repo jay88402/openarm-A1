@@ -194,6 +194,41 @@ ros2 run openarm_teleop setup_u2d2_udev
 
 ---
 
+## 問題回報上傳（GUI ⑤ 回報問題）
+
+不設定也能用：回報會存在 `ros2_ws/config/bug_reports/`。要自動上傳到 Google Drive，做一次下面的設定。
+
+1. 到 <https://console.cloud.google.com/> 建立專案。
+2. 「API 和服務」→「程式庫」，啟用 **Google Drive API**。
+3. 「OAuth 同意畫面」：使用者類型選「外部」，填應用程式名稱和電子郵件。
+   範圍只要加 `.../auth/drive.file`。
+4. 發布狀態改成「**正式版**」。維持「測試中」的話，授權每 7 天會過期，要重新連結。
+   只用 `drive.file` 不需要送 Google 審核。
+5. 「憑證」→「建立憑證」→「OAuth 用戶端 ID」，類型選「**電視和受限輸入裝置**」。
+6. 在 GUI 的回報頁按「用戶端設定」，貼上用戶端 ID 和密鑰，按「儲存用戶端設定」。
+7. 按「連結 Google Drive」，用手機打開畫面上的網址、輸入代碼、同意。
+
+完成後，程式會在雲端硬碟建立「OpenArm 問題回報」資料夾，每筆回報上傳一個 `.md` 和一個 `.zip`。
+程式只能存取自己建立的檔案，看不到雲端硬碟的其他內容。要給其他人看，在 Drive 上分享這個資料夾。
+
+憑證存在 `ros2_ws/config/google_drive.json` 和 `.google_drive_token.json`，已經列在 `.gitignore`，不要 commit。
+換電腦時兩個檔案一起複製，或在新電腦重新連結。
+
+## Windows / WSL2
+
+可以跑 `--demo` 看畫面，但**不建議用 WSL2 實際操作手臂**。
+
+| 項目 | 狀況 |
+|---|---|
+| USB 裝置 | 要先在 Windows 裝 usbipd-win，用 `usbipd bind` / `usbipd attach --wsl` 接進 WSL |
+| CAN（步驟③④） | 預設 WSL 核心沒有 SocketCAN，要自己編核心加上 CAN 和 gs_usb |
+| 相機 | 預設 WSL 核心沒有 UVC 驅動，不會出現 `/dev/video*`，要自己編核心 |
+| Docker Desktop | USB 要先接進 WSL；建議在 WSL 的 Ubuntu 裡裝 docker-ce，不用 Docker Desktop |
+| udev 規則 | WSL 要開 systemd 才會套用，`/dev/u2d2_leader` 才會出現 |
+| 即時性 | 虛擬機加上 USB/IP 會有延遲抖動，控制迴圈可能不穩 |
+
+`--check` 在 WSL2 上會列出缺少的項目。
+
 ## 常見問題
 
 | 狀況 | 處理方式 |
@@ -206,6 +241,10 @@ ros2 run openarm_teleop setup_u2d2_udev
 | ③ 找不到 CAN 介面 | 主機看不到 CAN（第 2 節），或還沒執行 `identify_hardware --assign` |
 | 動右手時左手在動 | 執行 `identify_hardware --assign` |
 | 某台相機沒有畫面 | 三台相機接在同一個 hub，側面相機改接另一個 USB 埠 |
+| 相機畫面被裁切 | 看 GUI ③ 相機頁的解析度：「要求」和「實際」不同，代表相機退回了裁切模式。v3 以前的錄製頁沒設 MJPG，會有這個問題 |
+| 相機畫面是倒的 | GUI ③ 相機頁改方向。部署端 `arm_io.py` 要改成一樣 |
+| ① 重試一直說 leader_publisher 正在執行 | v3 的 bug，v4 已修正（重試會先關掉舊的） |
+| 視窗太大、按鈕被擠出畫面 | v4 會依視窗大小縮放，內容放不下時可以捲動；也可以按右上角的 A− / A＋ |
 | 存檔失敗 | 看 `--check` 的編碼器結果，或用 `./run.sh env OPENARM_VCODEC=h264 ros2 run openarm_teleop openarm_gui ...` |
 | 環境變數沒有作用 | 寫在 `./run.sh` 前面了，改成 `./run.sh env 變數=值 指令` |
 | 主機上的檔案變成 root 的 | 用 sudo 執行過 `build.sh`，不加 sudo 重新 build |

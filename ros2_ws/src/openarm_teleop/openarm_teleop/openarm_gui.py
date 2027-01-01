@@ -8,7 +8,7 @@ openarm_gui.py - OpenArm 雙臂遙操作主控 GUI
     python3 openarm_gui.py --check                         # 只做環境檢查
 
 ────────────────────────────────────────────────────────────────────────────
-三頁式流程
+分頁流程
 ────────────────────────────────────────────────────────────────────────────
 
   第一頁 硬體連接（依序解鎖，前一步沒過就按不下去）
@@ -21,9 +21,16 @@ openarm_gui.py - OpenArm 雙臂遙操作主控 GUI
   第二頁 錄製（五步全綠才解鎖）
       精簡版錄製介面 + 緊急停止 + 手臂/夾爪溫度
 
-  第三頁 設定 / 硬體狀態（隨時可進，要密碼）
+  第三頁 相機
+      三支相機的畫面與狀態、翻轉方向（錄製也套用），點畫面放大。見 camera_page.py
+
+  第四頁 設定 / 硬體狀態（隨時可進，要密碼）
       bypass（單臂 / 不用夾爪 / 相機可缺）、安全與夾爪參數、裝置對應、
       連上後各硬體的即時狀態。節點執行中只能看不能改。見 settings_page.py
+
+  第五頁 回報問題
+      自動附上狀態、log、截圖，存本機並上傳 Google Drive。任何一頁按 F12 直接截圖回報。
+      見 bug_page.py
 
 ★ 為什麼零位確認是安全閘門：
   bridge 一旦接合，follower 會去追 leader 的角度乘上 JOINT_MAPPING_SCALE
@@ -63,6 +70,7 @@ import argparse
 import importlib.util
 import math
 import os
+import collections
 import queue
 import sys
 import threading
@@ -118,7 +126,9 @@ if __name__ == '__main__':
         sys.exit(1)
 
 import tkinter as tk
+from ui_scale import F
 from tkinter import ttk
+import ui_scale
 
 from gui_backend import (
     CAN_INTERFACES, ProcessSupervisor, RosThread,
@@ -137,8 +147,8 @@ WARN = '#FFB300'
 BAD = '#f44336'
 INFO = '#42A5F5'
 
-MONO = ('DejaVu Sans Mono', 11)
-MONO_SM = ('DejaVu Sans Mono', 10)
+MONO = F(11, mono=True)
+MONO_SM = F(10, mono=True)
 
 UPDATE_MS = 150
 
@@ -232,7 +242,26 @@ def preflight(demo=False):
         except Exception as e:
             notes.append(f'⚠ 編碼器檢查失敗：{e}')
 
+    notes += wsl_notes()
     return problems, notes
+
+
+def wsl_notes():
+    """在 Windows 的 WSL2（或 WSL2 上的 Docker）裡執行時，提醒已知限制。"""
+    try:
+        with open('/proc/version') as f:
+            if 'microsoft' not in f.read().lower():
+                return []
+    except Exception:
+        return []
+    out = ['⚠ 偵測到 WSL2（Windows）。已知限制，詳見 DEPLOY.md「Windows / WSL2」：']
+    if not os.path.isdir('/sys/module/can') and not os.path.exists('/proc/net/can'):
+        out.append('  • 這個核心沒有 SocketCAN：步驟③④ 無法使用，要自己編 WSL 核心加上 CAN / gs_usb')
+    if not any(n.startswith('video') for n in os.listdir('/dev')):
+        out.append('  • 沒有 /dev/video*：預設 WSL 核心沒有 UVC 相機驅動，要自編核心')
+    out.append('  • USB 裝置要先在 Windows 用 usbipd bind / attach 接進 WSL')
+    out.append('  • 即時性：虛擬機加上 USB/IP 會有延遲抖動，不建議用來實際操作手臂')
+    return out
 
 
 # ==========================================
@@ -276,6 +305,10 @@ class OpenArmGUI:
         self._render_errors = {}
         self.record_page = None
         self.settings_page = None
+        self.camera_page = None
+        self.bug_page = None
+        self.zoom = None
+        self.log_history = collections.deque(maxlen=2000)   # 給問題回報用
         self._loading_page2 = False
         self._blink_n = 0
         self._can_map = None        # 步驟③ 實際帶起的介面，步驟④ 原樣交給 bridge
@@ -311,11 +344,17 @@ class OpenArmGUI:
         self.monitor.set_fill(gui_settings.active_arms(self.settings),
                               not self.settings['bypass']['gripper'])
 
+        # ---- 相機（相機頁與錄製頁共用）----
+        from camera_hub import CameraHub, DemoCameraHub
+        hub_cls = DemoCameraHub if demo else CameraHub
+        self.camera_hub = hub_cls(lambda: self.settings['cameras'], log=self.log_queue.put)
+
         # ---- 視窗 ----
         self.root = tk.Tk()
         self.root.title('OpenArm 雙臂遙操作主控')
-        self.root.geometry('1500x980')
-        self.root.minsize(1200, 820)
+        # 字型跟著視窗縮放；第一次開啟配合螢幕大小（見 ui_scale.py）
+        ui_scale.install(self.root)
+        self.root.minsize(900, 600)
         self.root.configure(bg=BG)
         self.style = ttk.Style()
         self.style.theme_use('clam')
@@ -328,21 +367,22 @@ class OpenArmGUI:
             self.log_queue.put(f'⚠ bypass 生效中：{"、".join(items)}')
         self.root.protocol('WM_DELETE_WINDOW', self._on_close)
         self.root.bind('<Escape>', lambda e: self.on_estop())
+        self.root.bind('<F12>', lambda e: self.quick_report())
         self.root.after(UPDATE_MS, self._tick)
 
     def _configure_styles(self):
         s = self.style
         s.configure('TFrame', background=BG)
-        s.configure('TLabel', background=BG, foreground=FG, font=('DejaVu Sans', 10))
+        s.configure('TLabel', background=BG, foreground=FG, font=F(10))
         s.configure('TNotebook', background=BG, borderwidth=0)
         s.configure('TNotebook.Tab', background=BG_PANEL, foreground=FG_DIM,
-                    padding=(20, 10), font=('DejaVu Sans', 12, 'bold'))
+                    padding=(20, 10), font=F(12, 'bold'))
         s.map('TNotebook.Tab',
               background=[('selected', '#3a3a3a')],
               foreground=[('selected', FG), ('disabled', '#4a4a4a')])
         s.configure('TLabelframe', background=BG, foreground=FG, bordercolor='#3a3a3a')
         s.configure('TLabelframe.Label', background=BG, foreground=FG,
-                    font=('DejaVu Sans', 11, 'bold'))
+                    font=F(11, 'bold'))
 
     # ==================================================================
     # 設定（第三頁）
@@ -400,12 +440,25 @@ class OpenArmGUI:
         self.nb.add(self.page2, text='  ② 錄製  ', state='disabled')
         self._build_page2_placeholder(self.page2)
 
-        # 第三頁一開始就建好（只是被密碼畫面蓋住）。不要在切換分頁時才建，
+        # 第三頁以後一開始就建好。不要在切換分頁時才建，
         # 那會踩到 <<NotebookTabChanged>> 的 segfault（見 _on_tab_changed）。
-        self.page3 = ttk.Frame(self.nb, padding=10)
-        self.nb.add(self.page3, text='  ③ 設定 / 硬體  ')
+        self.page_cam = ttk.Frame(self.nb, padding=10)
+        self.nb.add(self.page_cam, text='  ③ 相機  ')
+        from camera_page import CameraPage, ZoomOverlay
+        self.camera_page = CameraPage(self.page_cam, self)
+
+        self.page3 = ttk.Frame(self.nb, padding=10)      # 設定頁（要密碼）
+        self.nb.add(self.page3, text='  ④ 設定 / 硬體  ')
         from settings_page import SettingsPage
         self.settings_page = SettingsPage(self.page3, self)
+
+        self.page_bug = ttk.Frame(self.nb, padding=10)
+        self.nb.add(self.page_bug, text='  ⑤ 回報問題  ')
+        from bug_page import BugPage
+        self.bug_page = BugPage(self.page_bug, self)
+
+        # 點相機畫面放大：蓋住分頁區，頂部的緊急停止仍然看得到、按得到
+        self.zoom = ZoomOverlay(self.root, self.nb, self.camera_hub)
 
         self.nb.bind('<<NotebookTabChanged>>', self._on_tab_changed)
 
@@ -424,113 +477,143 @@ class OpenArmGUI:
             cell = tk.Frame(lamp_box, bg=BG_PANEL, padx=10)
             cell.pack(side=tk.LEFT)
             tk.Label(cell, text=label, bg=BG_PANEL, fg=FG_DIM,
-                     font=('DejaVu Sans', 9)).pack()
+                     font=F(9)).pack()
             lbl = tk.Label(cell, text='—', bg=BG_PANEL, fg=FG_DIM,
-                           font=('DejaVu Sans', 15, 'bold'), width=9)
+                           font=F(15, 'bold'), width=9)
             lbl.pack()
             self.lamps[key] = lbl
 
         temp_box = tk.Frame(bar, bg=BG_PANEL, padx=14)
         temp_box.pack(side=tk.LEFT)
         tk.Label(temp_box, text='最高溫度', bg=BG_PANEL, fg=FG_DIM,
-                 font=('DejaVu Sans', 9)).pack()
+                 font=F(9)).pack()
         self.temp_lbl = tk.Label(temp_box, text='—', bg=BG_PANEL, fg=FG_DIM,
-                                 font=('DejaVu Sans', 15, 'bold'), width=16)
+                                 font=F(15, 'bold'), width=16)
         self.temp_lbl.pack()
 
         self.estop_btn = tk.Button(
-            bar, text='🛑  緊急停止  (ESC)', font=('DejaVu Sans', 16, 'bold'),
+            bar, text='🛑  緊急停止  (ESC)', font=F(16, 'bold'),
             bg=BAD, fg='white', activebackground='#c62828', activeforeground='white',
             relief=tk.RAISED, bd=4, height=2, width=20,
             command=self.on_estop, takefocus=0)
         self.estop_btn.pack(side=tk.RIGHT)
 
         self.release_btn = tk.Button(
-            bar, text='解除（按兩次）', font=('DejaVu Sans', 11, 'bold'),
+            bar, text='解除（按兩次）', font=F(11, 'bold'),
             bg='#424242', fg=FG_DIM, state=tk.DISABLED, height=2, width=15,
             command=self.on_release, takefocus=0)
         self.release_btn.pack(side=tk.RIGHT, padx=(0, 10))
 
+        zoom = tk.Frame(bar, bg=BG_PANEL)
+        zoom.pack(side=tk.RIGHT, padx=(0, 12))
+        tk.Label(zoom, text='顯示大小', bg=BG_PANEL, fg=FG_DIM, font=F(9)).pack()
+        zrow = tk.Frame(zoom, bg=BG_PANEL)
+        zrow.pack()
+        for text, factor in (('A−', 1 / 1.1), ('自動', None), ('A＋', 1.1)):
+            tk.Button(zrow, text=text, font=F(10, 'bold'), bg='#3a3a3a', fg=FG,
+                      takefocus=0, padx=4,
+                      command=lambda f=factor: ui_scale.zoom(f)).pack(side=tk.LEFT, padx=1)
+
         # bypass / 參數已修改的警示列：平時隱藏，有就一直顯示在最上面
         self.bypass_bar = tk.Label(self.root, text='', bg='#8a5a00', fg='white',
-                                   font=('DejaVu Sans', 11, 'bold'), anchor=tk.W,
+                                   font=F(11, 'bold'), anchor=tk.W,
                                    padx=12, pady=4)
         self._bypass_text = None
 
     # ---- 第一頁 ----
 
     def _build_page1(self, parent):
-        left = ttk.Frame(parent)
-        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        # 左右可拖拉的分隔；左邊內容太長時可捲動，底部按鈕固定不被捲走
+        pane = tk.PanedWindow(parent, orient=tk.HORIZONTAL, bg=BG, sashwidth=8,
+                              sashrelief=tk.FLAT, bd=0, opaqueresize=False)
+        pane.pack(fill=tk.BOTH, expand=True)
+        leftwrap = tk.Frame(pane, bg=BG)
+        right = ttk.LabelFrame(pane, text='節點輸出', padding=4)
+        pane.add(leftwrap, minsize=420, stretch='always')
+        pane.add(right, minsize=240, stretch='always')
+        self.page1_pane = pane
+        self.root.after(200, self._init_sash)
 
-        tk.Label(left,
-                 text='依序完成每個步驟。前一步未完成或出現異常時，下一步不會解鎖。',
-                 bg=BG, fg=FG_DIM, font=('DejaVu Sans', 10),
-                 anchor=tk.W).pack(fill=tk.X, pady=(0, 8))
+        bottom = tk.Frame(leftwrap, bg=BG)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.page1_scroll = ui_scale.ScrollFrame(leftwrap, bg=BG)
+        self.page1_scroll.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        left = self.page1_scroll.inner
+
+        ui_scale.auto_wrap(tk.Label(
+            left, text='依序完成每個步驟。前一步未完成或出現異常時，下一步不會解鎖。',
+            bg=BG, fg=FG_DIM, font=F(10), anchor=tk.W, justify=tk.LEFT)).pack(
+            fill=tk.X, pady=(0, 8))
 
         self.step_widgets = {}
         for step in self.steps:
             self.step_widgets[step.key] = self._build_step_row(left, step)
+            if step.key == 'zero':
+                # 設零點按鈕緊貼在步驟② 下面，不再放在左下角
+                self._build_zero_action(left)
 
-        # 零位確認的細節表（第 ② 步展開）
+        # 零位確認的細節表
         self.zero_frame = ttk.LabelFrame(left, text='leader 各關節角度', padding=6)
         self.zero_frame.pack(fill=tk.X, pady=(10, 0))
         self._build_zero_table(self.zero_frame)
 
-        bottom = tk.Frame(left, bg=BG)
-        bottom.pack(fill=tk.X, pady=(12, 0))
         self.stop_all_btn = tk.Button(
-            bottom, text='全部停止並斷開', font=('DejaVu Sans', 11),
-            bg='#5a5a5a', fg=FG, height=2, width=18,
+            bottom, text='全部停止並斷開', font=F(11),
+            bg='#5a5a5a', fg=FG, height=2, width=16,
             command=self.on_stop_all, takefocus=0)
         self.stop_all_btn.pack(side=tk.LEFT)
 
         # 斷電復電後才會出現：手臂目前只有阻尼、可徒手移動，
         # 按下去才會致能變硬。平時隱藏，避免誤按。
         self.recover_btn = tk.Button(
-            bottom, text='復歸手臂', font=('DejaVu Sans', 12, 'bold'),
-            bg=WARN, fg='black', height=2, width=16,
+            bottom, text='復歸手臂', font=F(12, 'bold'),
+            bg=WARN, fg='black', height=2, width=14,
             command=self.on_recover, takefocus=0)
 
-        self.hint_lbl = tk.Label(bottom, text='', bg=BG, fg=FG_DIM,
-                                 font=('DejaVu Sans', 10), anchor=tk.W,
-                                 justify=tk.LEFT, wraplength=520)
+        self.hint_lbl = ui_scale.auto_wrap(tk.Label(
+            bottom, text='', bg=BG, fg=FG_DIM, font=F(10), anchor=tk.W, justify=tk.LEFT))
         self.hint_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(12, 0))
 
         # 右側 log
-        right = ttk.LabelFrame(parent, text='節點輸出', padding=4)
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0))
         self.log_text = tk.Text(right, bg='#141414', fg='#c8c8c8', font=MONO_SM,
-                                wrap=tk.NONE, relief=tk.FLAT, height=10)
+                                wrap=tk.NONE, relief=tk.FLAT, height=10, width=30)
         sb = ttk.Scrollbar(right, orient=tk.VERTICAL, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=sb.set, state=tk.DISABLED)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.log_text.pack(fill=tk.BOTH, expand=True)
+
+    def _init_sash(self):
+        """左邊約佔 58%。"""
+        try:
+            w = self.page1_pane.winfo_width()
+            if w > 100:
+                self.page1_pane.sash_place(0, int(w * 0.58), 0)
+        except Exception:
+            pass
 
     def _build_step_row(self, parent, step):
         box = tk.Frame(parent, bg=BG_PANEL, padx=10, pady=8)
         box.pack(fill=tk.X, pady=3)
 
         mark = tk.Label(box, text=STEP_MARKS[PENDING], bg=BG_PANEL, fg=FG_DIM,
-                        font=('DejaVu Sans', 18), width=2)
+                        font=F(18), width=2)
         mark.pack(side=tk.LEFT)
 
         mid = tk.Frame(box, bg=BG_PANEL)
         mid.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
         title = tk.Label(mid, text=step.title, bg=BG_PANEL, fg=FG,
-                         font=('DejaVu Sans', 12, 'bold'), anchor=tk.W)
+                         font=F(12, 'bold'), anchor=tk.W)
         title.pack(fill=tk.X)
-        detail = tk.Label(mid, text=step.detail, bg=BG_PANEL, fg=FG_DIM,
-                          font=('DejaVu Sans', 9), anchor=tk.W,
-                          justify=tk.LEFT, wraplength=460)
+        detail = ui_scale.auto_wrap(tk.Label(mid, text=step.detail, bg=BG_PANEL, fg=FG_DIM,
+                                             font=F(9), anchor=tk.W, justify=tk.LEFT))
         detail.pack(fill=tk.X)
-        msg = tk.Label(mid, text='', bg=BG_PANEL, fg=FG_DIM, font=MONO_SM,
-                       anchor=tk.W, justify=tk.LEFT, wraplength=460)
+        msg = ui_scale.auto_wrap(tk.Label(mid, text='', bg=BG_PANEL, fg=FG_DIM, font=MONO_SM,
+                                          anchor=tk.W, justify=tk.LEFT))
         msg.pack(fill=tk.X, pady=(2, 0))
 
-        btn = tk.Button(box, text=step.button, font=('DejaVu Sans', 11, 'bold'),
+        btn = tk.Button(box, text=step.button, font=F(11, 'bold'),
                         bg='#3a3a3a', fg=FG_DIM, state=tk.DISABLED,
-                        width=16, height=2, takefocus=0,
+                        width=12, height=2, takefocus=0,
                         command=lambda k=step.key: self.on_step(k))
         btn.pack(side=tk.RIGHT)
 
@@ -564,32 +647,34 @@ class OpenArmGUI:
             for mid, ang, ok in cells:
                 self.zero_cells[mid] = (ang, ok)
 
-        # ★ 「設為零點」做得醒目：leader 連上、但零位還沒通過時會閃爍，
-        #   避免在左下角被漏看。仍然要按兩次才會執行。
-        act = tk.Frame(parent, bg='#3a2a00', padx=8, pady=8,
+    def _build_zero_action(self, parent):
+        # ★ 「設為零點」：緊貼步驟② 下方。leader 連上、但零位還沒通過時會閃爍。
+        #   仍然要按兩次才會執行。
+        act = tk.Frame(parent, bg='#3a2a00', padx=8, pady=6,
                        highlightthickness=2, highlightbackground=WARN)
-        act.pack(fill=tk.X, pady=(8, 0))
+        act.pack(fill=tk.X, pady=(0, 6), padx=(28, 0))
         self.zero_act = act
         self.set_zero_btn = tk.Button(
-            act, text='⚠  把目前姿態設為零點', font=('DejaVu Sans', 13, 'bold'),
+            act, text='⚠  把目前姿態設為零點', font=F(13, 'bold'),
             bg='#5a4a20', fg='#b0a080', state=tk.DISABLED, takefocus=0,
-            width=22, height=2, relief=tk.RAISED, bd=3,
+            width=20, height=2, relief=tk.RAISED, bd=3,
             activebackground='#ffd54f', activeforeground='black',
             command=self.on_set_zero)
         self.set_zero_btn.pack(side=tk.LEFT)
-        self.zero_hint = tk.Label(
+        self.zero_hint = ui_scale.auto_wrap(tk.Label(
             act,
-            text='只有在 leader 確實擺在收合姿態時才按 —— 這會把當前角度定義為 0。\n'
+            text='只有在 leader 確實擺在收合姿態時才按 —— 這會把當前角度定義為 0。'
                  '要按兩次才會執行。',
-            bg='#3a2a00', fg=WARN, font=('DejaVu Sans', 10, 'bold'),
-            anchor=tk.W, justify=tk.LEFT)
-        self.zero_hint.pack(side=tk.LEFT, padx=(12, 0))
+            bg='#3a2a00', fg=WARN, font=F(10, 'bold'),
+            anchor=tk.W, justify=tk.LEFT))
+        self.zero_hint.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(12, 0))
+        self._zero_prev_state = None
 
     def _build_page2_placeholder(self, parent):
         self.page2_holder = parent
         self.page2_msg = tk.Label(
             parent, text='完成第一頁的全部五個步驟後，此頁會自動解鎖。',
-            bg=BG, fg=FG_DIM, font=('DejaVu Sans', 13))
+            bg=BG, fg=FG_DIM, font=F(13))
         self.page2_msg.pack(expand=True)
 
     # ==================================================================
@@ -623,6 +708,20 @@ class OpenArmGUI:
             self.monitor.demo_set('leader', True)
             n = len(gui_settings.leader_ids(self.settings))
             return True, f'模擬：{n} 顆馬達已連線'
+
+        # 重試時舊的 leader_publisher 可能還在跑（例如上次只掃到 14/16 顆、或逾時），
+        # 先關掉再重開。v3 以前少了這一步，重試會一直回「已經在執行」。
+        if self.supervisor.is_alive('leader'):
+            # 先讓 leader 停止發布，bridge 收不到新指令會原地保持，
+            # 之後要重新跑步驟⑤ 對位才會再跟隨
+            self.monitor.set_leader_enabled(False)
+            for key in ('zero', 'engage'):
+                self.step_by_key[key].state = PENDING
+                self.step_by_key[key].message = ''
+            self.log_queue.put('重試：先關閉目前的 leader_publisher')
+            if not self.supervisor.stop('leader'):
+                return False, '舊的 leader_publisher 關不掉（看右側輸出），請按「全部停止並斷開」'
+            time.sleep(0.5)   # 讓序列埠真的釋放
 
         ok, msg = self.supervisor.start(
             'leader', 'leader_publisher',
@@ -683,7 +782,8 @@ class OpenArmGUI:
         if not bad:
             return True, f'全部 {len(ids)} 顆都在 ±{tol:.0f}° 內'
 
-        detail = '  '.join(f'#{m}:{d:+.1f}°' for m, d in bad[:8])
+        detail = '  '.join(f'#{m}:{d:+.1f}°' for m, d in bad[:6]) + \
+            (f'  …等 {len(bad)} 顆' if len(bad) > 6 else '')
         return False, (f'{len(bad)} 顆超出 ±{tol:.0f}°：{detail}\n'
                        f'把 leader 擺回收合姿態再按一次；'
                        f'若收合姿態本來就不是 0，請按「把目前姿態設為零點」。')
@@ -930,8 +1030,11 @@ class OpenArmGUI:
             ('page2_gate', lambda: self._update_page2_gate(snap)),
             ('bypass_bar', lambda: self._update_bypass_bar(snap)),
             ('record_page', lambda: self.record_page and self.record_page.update(snap)),
-            ('settings_page', lambda: self._current_tab() == 2 and
+            ('settings_page', lambda: self._tab_is(self.page3) and
              self.settings_page.update(snap)),
+            ('camera_page', lambda: self._tab_is(self.page_cam) and self.camera_page.update()),
+            ('bug_page', lambda: self._tab_is(self.page_bug) and self.bug_page.update()),
+            ('zoom', lambda: self.zoom.shown and self.zoom.update()),
         ):
             try:
                 fn()
@@ -959,6 +1062,8 @@ class OpenArmGUI:
                 break
         if not lines:
             return
+        stamp = time.strftime('%H:%M:%S')
+        self.log_history.extend(f'{stamp} {ln}' for ln in lines)
         self.log_text.config(state=tk.NORMAL)
         for line in lines:
             self.log_text.insert(tk.END, line + '\n')
@@ -1158,6 +1263,10 @@ class OpenArmGUI:
             self.zero_act.config(highlightbackground=BAD)
             return
         needs = zero.state in (PENDING, FAILED)
+        if zero.state == FAILED and self._zero_prev_state != FAILED:
+            # 零位沒過：確保設零點按鈕在畫面內
+            self.page1_scroll.see(self.zero_act)
+        self._zero_prev_state = zero.state
         self._blink_n += 1
         on = (self._blink_n // 3) % 2 == 0 if needs else True    # 約 0.45 秒換一次
         self.set_zero_btn.config(state=tk.NORMAL,
@@ -1235,11 +1344,21 @@ class OpenArmGUI:
         所以只登記一個 after_idle，等 Tk 把這輪事件處理完、回到 idle 才動手。
         """
         idx = self._current_tab()
-        # 離開第三頁就上鎖（一樣排到 idle 才動 widget）
-        if idx != 2 and self.settings_page is not None and self.settings_page.unlocked:
+        if self.bug_page is not None and self._tab_is(self.page_bug) and \
+                not getattr(self, '_shot_taken', False):
+            # 切到回報頁的當下畫面還沒重畫，抓到的是切換前那一頁
+            self.bug_page.capture_screenshot()
+        self._shot_taken = False
+        if self.zoom is not None and self.zoom.shown:
+            self.root.after_idle(self.zoom.hide)
+        # 離開設定頁就上鎖（一樣排到 idle 才動 widget）
+        on_settings = self._tab_is(self.page3)
+        if not on_settings and self.settings_page is not None and self.settings_page.unlocked:
             self.root.after_idle(lambda: self.settings_page.lock('離開設定頁，自動上鎖'))
-        if idx == 2 and self.settings_page is not None and not self.settings_page.unlocked:
+        if on_settings and self.settings_page is not None and not self.settings_page.unlocked:
             self.root.after_idle(self.settings_page.pw_entry.focus_set)
+        if self._tab_is(self.page_cam):
+            self.root.after_idle(self.camera_page.on_show)
         if idx != 1:
             return
         if self.record_page is not None or self._loading_page2:
@@ -1253,6 +1372,24 @@ class OpenArmGUI:
         except Exception:
             return -1
 
+    def _tab_is(self, frame):
+        try:
+            return self._current_tab() == self.nb.index(frame)
+        except Exception:
+            return False
+
+    def show_zoom(self, key):
+        if self.zoom is not None:
+            self.zoom.show(key)
+
+    def quick_report(self):
+        """F12：先截圖目前畫面，再切到回報頁。"""
+        if self.bug_page is None:
+            return
+        self.bug_page.capture_screenshot()
+        self._shot_taken = True
+        self.nb.select(self.page_bug)
+
     def _load_record_page(self):
         try:
             # 用 pack_forget 而不是 destroy：留著這個 label，載入失敗時還能拿它報錯。
@@ -1265,7 +1402,8 @@ class OpenArmGUI:
                                           log=self.log_queue.put,
                                           on_estop=self.on_estop,
                                           allow_missing_cameras=self.settings['bypass']['cameras'],
-                                          bypass=gui_settings.bypass_items(self.settings))
+                                          bypass=gui_settings.bypass_items(self.settings),
+                                          hub=self.camera_hub, on_zoom=self.show_zoom)
             self.log_queue.put('錄製頁已載入')
         except Exception as e:
             import traceback
@@ -1303,6 +1441,10 @@ class OpenArmGUI:
         try:
             if self.record_page is not None:
                 self.record_page.shutdown()
+        except Exception:
+            pass
+        try:
+            self.camera_hub.close()
         except Exception:
             pass
         try:
@@ -1366,28 +1508,29 @@ def choose_task_dialog(names):
     win = tk.Tk()
     win.title('選擇錄製任務')
     win.configure(bg=BG)
+    ui_scale.install(win, fit_screen=False)
     win.geometry('420x260')
 
     tk.Label(win, text='選擇這次要錄製的任務', bg=BG, fg=FG,
-             font=('DejaVu Sans', 13, 'bold')).pack(pady=(16, 4))
+             font=F(13, 'bold')).pack(pady=(16, 4))
     tk.Label(win, text='決定資料寫到哪個資料夾與 repo_id，開始後不能中途更換。',
-             bg=BG, fg=FG_DIM, font=('DejaVu Sans', 9),
+             bg=BG, fg=FG_DIM, font=F(9),
              wraplength=380).pack(pady=(0, 10))
 
     var = tk.StringVar(value=names[0] if names else '')
     box = ttk.Combobox(win, textvariable=var, values=names,
-                       state='readonly', font=('DejaVu Sans', 12))
+                       state='readonly', font=F(12))
     box.pack(pady=6, padx=30, fill=tk.X)
 
     def confirm():
         result['name'] = var.get()
         win.destroy()
 
-    tk.Button(win, text='確定', font=('DejaVu Sans', 12, 'bold'),
+    tk.Button(win, text='確定', font=F(12, 'bold'),
               bg=INFO, fg='white', width=12, height=2,
               command=confirm).pack(pady=14)
     tk.Label(win, text='也可以直接用 --task 或 OPENARM_TASK 指定，跳過這一步。',
-             bg=BG, fg=FG_DIM, font=('DejaVu Sans', 8)).pack()
+             bg=BG, fg=FG_DIM, font=F(8)).pack()
 
     win.mainloop()
     return result['name']

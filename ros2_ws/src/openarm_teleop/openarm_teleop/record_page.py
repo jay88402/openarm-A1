@@ -49,6 +49,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+from ui_scale import F, auto_wrap
 from tkinter import ttk
 
 import numpy as np
@@ -63,8 +64,8 @@ WARN = '#FFB300'
 BAD = '#f44336'
 INFO = '#42A5F5'
 
-MONO = ('DejaVu Sans Mono', 10)
-MONO_SM = ('DejaVu Sans Mono', 9)
+MONO = F(10, mono=True)
+MONO_SM = F(9, mono=True)
 
 TEMP_WARN_C = 70
 TEMP_CRIT_C = 85
@@ -72,85 +73,8 @@ GRIP_TEMP_WARN_C = 55
 GRIP_TEMP_CRIT_C = 65
 
 
-# ==========================================
-# 相機
-# ==========================================
-
-class CameraGrabber:
-    """一路相機，獨立執行緒抓最新一張。
-
-    刻意只保留「最新一張」而不做佇列：錄製取樣是 20Hz 的定時抓取，
-    積壓舊影格只會讓影像與關節資料對不上時間。
-    """
-
-    def __init__(self, key, path, width, height, fps):
-        self.key = key
-        self.path = path
-        self.width = width
-        self.height = height
-        self.fps = fps
-        self.cap = None
-        self.frame = None
-        self.error = None
-        self.frame_count = 0
-        self._lock = threading.Lock()
-        self._running = False
-        self._thread = None
-
-    def open(self):
-        import cv2
-        try:
-            cap = cv2.VideoCapture(self.path, cv2.CAP_V4L2)
-            if not cap.isOpened():
-                cap = cv2.VideoCapture(self.path)
-            if not cap.isOpened():
-                self.error = '無法開啟'
-                return False
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            cap.set(cv2.CAP_PROP_FPS, self.fps)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            self.cap = cap
-        except Exception as e:
-            self.error = str(e)
-            return False
-
-        self._running = True
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
-        return True
-
-    def _loop(self):
-        import cv2
-        fails = 0
-        while self._running:
-            ok, frame = self.cap.read()
-            if not ok:
-                fails += 1
-                if fails > 30:
-                    self.error = '連續讀取失敗'
-                    break
-                time.sleep(0.02)
-                continue
-            fails = 0
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            with self._lock:
-                self.frame = rgb
-                self.frame_count += 1
-
-    def latest(self):
-        with self._lock:
-            return None if self.frame is None else self.frame.copy()
-
-    def close(self):
-        self._running = False
-        if self._thread:
-            self._thread.join(timeout=1.0)
-        if self.cap:
-            try:
-                self.cap.release()
-            except Exception:
-                pass
+# 相機改由 camera_hub.CameraHub 統一管理（相機頁和錄製頁共用同一份畫面）。
+# v3 以前這裡自己開相機，少了 MJPG / BUFFERSIZE=4 / 轉向 / letterbox，側面相機會被裁切。
 
 
 # ==========================================
@@ -197,8 +121,11 @@ class _EpisodeWriter:
 class RecordPage:
 
     def __init__(self, parent, monitor, task=None, demo=False,
-                 log=None, on_estop=None, allow_missing_cameras=False, bypass=None):
+                 log=None, on_estop=None, allow_missing_cameras=False, bypass=None,
+                 hub=None, on_zoom=None):
         self.parent = parent
+        self.hub = hub
+        self._on_zoom = on_zoom
         # 第三頁的相機 bypass：沒有相機也能錄，缺的畫面存成黑色
         self.allow_missing_cameras = bool(allow_missing_cameras)
         self.bypass = list(bypass or [])
@@ -222,6 +149,9 @@ class RecordPage:
         if demo:
             self.camera_keys = ['left_gripper', 'right_gripper', 'side']
             self.cameras = {}
+            if self.hub is not None:
+                self.hub.ensure_open()
+                self.cameras = {k: True for k in self.hub.keys_open()}
             self.task_text = 'demo task'
             self.fps = 20
             self.Config = None      # demo 不落地，但補上避免任何路徑碰到未定義屬性
@@ -246,37 +176,15 @@ class RecordPage:
         self.fps = Config.TARGET_FPS
         self.task_text = Config.DEFAULT_TASK
 
-        self.cameras = {}
         ordered = [Config.LEFT_GRIPPER_CAM_KEY,
                    Config.RIGHT_GRIPPER_CAM_KEY,
                    Config.SIDE_CAM_KEY]
-
-        # 優先用 identify_hardware 的對應表（綁相機序號），解不開才退回
-        # Config.USB_CAMERAS 的 by-path。by-path 記錄的是 USB 拓撲，換孔或
-        # 換機器就失效 —— 那正是「影像有時候會跑掉」的成因。
-        resolved = {}
-        try:
-            from identify_hardware import resolve_cameras
-            resolved, basis = resolve_cameras()
-            for key, node in resolved.items():
-                self._log(f'相機 {key} → {node}（依據 {basis[key]}）')
-                if basis[key] == 'by_path':
-                    self._log(f'  ⚠ {key} 是靠 USB 埠比對的，換孔會跑掉')
-        except Exception as e:
-            self._log(f'相機對應表略過（{e}），改用 Config.USB_CAMERAS')
-
-        for key in ordered:
-            path = resolved.get(key) or Config.USB_CAMERAS.get(key)
-            if not path:
-                continue
-            res = Config.CAPTURE_RESOLUTIONS.get(
-                key, (Config.IMAGE_WIDTH, Config.IMAGE_HEIGHT))
-            cam = CameraGrabber(key, path, res[0], res[1], Config.TARGET_FPS)
-            if cam.open():
-                self.cameras[key] = cam
-                self._log(f'相機 {key} 已開啟')
-            else:
-                self._log(f'✗ 相機 {key} 開啟失敗：{cam.error}  ({path})')
+        if self.hub is None:
+            from camera_hub import CameraHub
+            self.hub = CameraHub(lambda: {}, log=self._log)
+        # 相機頁可能已經開過；沒開過就在這裡開（對應表 → Config.USB_CAMERAS）
+        self.hub.ensure_open()
+        self.cameras = {k: True for k in self.hub.keys_open()}
 
         self.camera_keys = list(self.cameras.keys())
         if self.allow_missing_cameras:
@@ -313,12 +221,13 @@ class RecordPage:
     def _build(self):
         if self.bypass:
             # bypass 中錄的資料有欄位是 0 或黑畫面，一定要讓錄的人看見
-            tk.Label(self.parent,
+            auto_wrap(tk.Label(self.parent,
                      text='⚠ BYPASS 中：' + '、'.join(self.bypass) +
                           '。略過的手臂 / 夾爪資料為 0，沒接的相機存成黑畫面，'
                           '不建議混進正式資料集。',
-                     bg='#8a5a00', fg='white', font=('DejaVu Sans', 11, 'bold'),
-                     anchor=tk.W, padx=10, pady=6).pack(fill=tk.X, pady=(0, 6))
+                     bg='#8a5a00', fg='white', font=F(11, 'bold'),
+                     anchor=tk.W, justify=tk.LEFT, padx=10, pady=6), margin=30).pack(
+                fill=tk.X, pady=(0, 6))
 
         top = tk.Frame(self.parent, bg=BG)
         top.pack(fill=tk.X)
@@ -336,19 +245,19 @@ class RecordPage:
         box.pack(fill=tk.X)
 
         self.rec_btn = tk.Button(
-            box, text='● 開始錄製  (R)', font=('DejaVu Sans', 15, 'bold'),
+            box, text='● 開始錄製  (R)', font=F(15, 'bold'),
             bg=OK, fg='white', width=16, height=2, takefocus=0,
             command=self.toggle_recording)
         self.rec_btn.pack(side=tk.LEFT)
 
         self.save_btn = tk.Button(
-            box, text='儲存  (S)', font=('DejaVu Sans', 12, 'bold'),
+            box, text='儲存  (S)', font=F(12, 'bold'),
             bg='#3a3a3a', fg='#5a5a5a', state=tk.DISABLED,
             width=12, height=2, takefocus=0, command=self.save_episode)
         self.save_btn.pack(side=tk.LEFT, padx=(10, 0))
 
         self.discard_btn = tk.Button(
-            box, text='捨棄  (D)', font=('DejaVu Sans', 12, 'bold'),
+            box, text='捨棄  (D)', font=F(12, 'bold'),
             bg='#3a3a3a', fg='#5a5a5a', state=tk.DISABLED,
             width=12, height=2, takefocus=0, command=self.discard_episode)
         self.discard_btn.pack(side=tk.LEFT, padx=(10, 0))
@@ -356,7 +265,7 @@ class RecordPage:
         info = tk.Frame(box, bg=BG_PANEL)
         info.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(20, 0))
         self.status_lbl = tk.Label(info, text='待命', bg=BG_PANEL, fg=FG,
-                                   font=('DejaVu Sans', 15, 'bold'), anchor=tk.W)
+                                   font=F(15, 'bold'), anchor=tk.W)
         self.status_lbl.pack(fill=tk.X)
         self.detail_lbl = tk.Label(info, text='', bg=BG_PANEL, fg=FG_DIM,
                                    font=MONO, anchor=tk.W)
@@ -364,7 +273,7 @@ class RecordPage:
 
         # 錄製頁自己的緊急停止：錄到一半出事時，手不用先移到頂列去找按鈕
         self.estop_btn = tk.Button(
-            box, text='🛑 緊急停止', font=('DejaVu Sans', 15, 'bold'),
+            box, text='🛑 緊急停止', font=F(15, 'bold'),
             bg=BAD, fg='white', activebackground='#c62828',
             relief=tk.RAISED, bd=4, width=13, height=2, takefocus=0,
             command=self._trigger_estop)
@@ -429,8 +338,11 @@ class RecordPage:
             cell = tk.Frame(frame, bg=BG)
             cell.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=2)
             tk.Label(cell, text=key, bg=BG, fg=FG_DIM, font=MONO_SM).pack()
-            canvas = tk.Canvas(cell, bg='#101010', highlightthickness=0, height=280)
+            canvas = tk.Canvas(cell, bg='#101010', highlightthickness=0, height=160, width=160,
+                               cursor='hand2')
             canvas.pack(fill=tk.BOTH, expand=True)
+            if self._on_zoom:
+                canvas.bind('<Button-1>', lambda e, k=key: self._on_zoom(k))
             self.canvases[key] = canvas
 
     def _build_joints(self, parent):
@@ -581,8 +493,9 @@ class RecordPage:
                               '（gripper_node 是否已發布 effort？bridge 是否在線？）')
                 return
         frames = {}
-        for key, cam in self.cameras.items():
-            img = cam.latest()
+        for key in self.cameras:
+            # 已經翻轉並 letterbox 成 640x480，跟部署端 arm_io.py 看到的一樣
+            img = self.hub.processed(key)
             if img is None:
                 self.frames_dropped += 1
                 return
@@ -780,40 +693,26 @@ class RecordPage:
             lbl.config(text=f'{int(load):+5d} ({pct:3.0f}%)', fg=color)
 
     def _update_cameras(self):
-        if self.demo:
+        if self.hub is None:
             return
-        try:
-            from PIL import Image as PILImage, ImageTk
-        except ImportError:
-            return
+        from camera_hub import fit_size, to_photo
         for key, canvas in self.canvases.items():
-            cam = self.cameras.get(key)
-            if cam is None:
-                if key not in self._photo_refs:
-                    w = max(canvas.winfo_width(), 1)
-                    h = max(canvas.winfo_height(), 1)
-                    canvas.delete('all')
-                    canvas.create_text(w // 2, h // 2, text='未連接\n（錄製時存成黑畫面）',
-                                       fill=FG_DIM, font=MONO, justify=tk.CENTER)
-                    if w > 20:
-                        self._photo_refs[key] = None   # 畫過一次就好
-                continue
-            img = cam.latest()
-            if img is None:
-                continue
             w = max(canvas.winfo_width(), 1)
             h = max(canvas.winfo_height(), 1)
             if w < 20 or h < 20:
                 continue
-            ih, iw = img.shape[:2]
-            scale = min(w / iw, h / ih)
-            size = (max(1, int(iw * scale)), max(1, int(ih * scale)))
+            img = self.hub.processed(key) if key in self.cameras else None
+            canvas.delete('all')
+            if img is None:
+                text = '沒有畫面' if key in self.cameras else '未連接\n（錄製時存成黑畫面）'
+                canvas.create_text(w // 2, h // 2, text=text, fill=FG_DIM, font=MONO,
+                                   justify=tk.CENTER)
+                continue
+            size = fit_size(img, w, h)
             try:
-                pil = PILImage.fromarray(img).resize(size)
-                photo = ImageTk.PhotoImage(pil)
+                photo = to_photo(img, *size)
             except Exception:
                 continue
-            canvas.delete('all')
             canvas.create_image(w // 2, h // 2, image=photo)
             # 一定要保留參考，否則 PhotoImage 會被 GC 掉、畫面變全黑
             self._photo_refs[key] = photo
@@ -848,8 +747,7 @@ class RecordPage:
         deadline = time.monotonic() + 30.0
         while not self._write_queue.empty() and time.monotonic() < deadline:
             time.sleep(0.2)
-        for cam in getattr(self, 'cameras', {}).values():
-            cam.close()
+        # 相機由 GUI 的 CameraHub 負責關閉
         try:
             if self._writer:
                 self._writer.finalize()

@@ -23,6 +23,7 @@ import os
 import threading
 import time
 import tkinter as tk
+from ui_scale import F, auto_wrap, ScrollFrame
 from tkinter import ttk
 
 import gui_settings
@@ -35,7 +36,7 @@ OK = '#4CAF50'
 WARN = '#FFB300'
 BAD = '#f44336'
 INFO = '#42A5F5'
-MONO_SM = ('DejaVu Sans Mono', 10)
+MONO_SM = F(10, mono=True)
 
 AUTO_LOCK_S = 300          # 5 分鐘沒操作自動上鎖
 MAX_TRIES = 5              # 連續輸錯幾次後暫停
@@ -81,20 +82,20 @@ class SettingsPage:
         box = tk.Frame(f, bg=BG_PANEL, padx=40, pady=30)
         box.place(relx=0.5, rely=0.4, anchor=tk.CENTER)
         tk.Label(box, text='🔒 設定 / 硬體狀態', bg=BG_PANEL, fg=FG,
-                 font=('DejaVu Sans', 16, 'bold')).pack(pady=(0, 6))
+                 font=F(16, 'bold')).pack(pady=(0, 6))
         tk.Label(box, text='這一頁可以關閉安全檢查和修改參數，需要密碼。',
-                 bg=BG_PANEL, fg=FG_DIM, font=('DejaVu Sans', 10)).pack(pady=(0, 14))
+                 bg=BG_PANEL, fg=FG_DIM, font=F(10)).pack(pady=(0, 14))
         self.pw_var = tk.StringVar()
         self.pw_entry = tk.Entry(box, textvariable=self.pw_var, show='●',
-                                 font=('DejaVu Sans', 14), width=20, justify=tk.CENTER,
+                                 font=F(14), width=20, justify=tk.CENTER,
                                  bg='#141414', fg=FG, insertbackground=FG)
         self.pw_entry.pack()
         self.pw_entry.bind('<Return>', lambda e: self.try_unlock())
-        tk.Button(box, text='解鎖', font=('DejaVu Sans', 12, 'bold'),
+        tk.Button(box, text='解鎖', font=F(12, 'bold'),
                   bg=INFO, fg='white', width=12, height=1, takefocus=0,
                   command=self.try_unlock).pack(pady=(12, 0))
         self.pw_msg = tk.Label(box, text='', bg=BG_PANEL, fg=BAD,
-                               font=('DejaVu Sans', 10))
+                               font=F(10))
         self.pw_msg.pack(pady=(8, 0))
 
     def try_unlock(self):
@@ -146,24 +147,27 @@ class SettingsPage:
         head = tk.Frame(f, bg=BG_PANEL, padx=10, pady=6)
         head.pack(fill=tk.X, pady=(0, 8))
         tk.Label(head, text='🔓 已解鎖', bg=BG_PANEL, fg=OK,
-                 font=('DejaVu Sans', 12, 'bold')).pack(side=tk.LEFT)
+                 font=F(12, 'bold')).pack(side=tk.LEFT)
         self.lock_note = tk.Label(head, text='', bg=BG_PANEL, fg=FG_DIM,
-                                  font=('DejaVu Sans', 10))
+                                  font=F(10))
         self.lock_note.pack(side=tk.LEFT, padx=(12, 0))
-        tk.Button(head, text='立即上鎖', font=('DejaVu Sans', 10, 'bold'),
+        tk.Button(head, text='立即上鎖', font=F(10, 'bold'),
                   bg='#5a5a5a', fg=FG, takefocus=0,
                   command=lambda: self.lock('手動上鎖')).pack(side=tk.RIGHT)
 
-        cols = tk.Frame(f, bg=BG)
+        cols = tk.PanedWindow(f, orient=tk.HORIZONTAL, bg=BG, sashwidth=8, bd=0,
+                              sashrelief=tk.FLAT, opaqueresize=False)
         cols.pack(fill=tk.BOTH, expand=True)
-        left = tk.Frame(cols, bg=BG)
-        left.pack(side=tk.LEFT, fill=tk.Y)
+        lscroll = ScrollFrame(cols, bg=BG)
         right = ttk.LabelFrame(cols, text='硬體狀態（即時）', padding=4)
-        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0))
+        cols.add(lscroll, minsize=380, stretch='always')
+        cols.add(right, minsize=260, stretch='always')
+        left = lscroll.inner
 
         self.edit_msg = tk.Label(left, text='', bg=BG, fg=WARN, anchor=tk.W,
-                                 justify=tk.LEFT, wraplength=560,
-                                 font=('DejaVu Sans', 10, 'bold'))
+                                 justify=tk.LEFT,
+                                 font=F(10, 'bold'))
+        auto_wrap(self.edit_msg)
         self.edit_msg.pack(fill=tk.X, pady=(0, 6))
 
         self._inputs = []      # 所有可編輯的 widget，鎖定時一起 disable
@@ -173,21 +177,22 @@ class SettingsPage:
 
         btns = tk.Frame(left, bg=BG)
         btns.pack(fill=tk.X, pady=(8, 0))
-        self.save_btn = tk.Button(btns, text='儲存並套用', font=('DejaVu Sans', 11, 'bold'),
+        self.save_btn = tk.Button(btns, text='儲存並套用', font=F(11, 'bold'),
                                   bg=OK, fg='white', width=12, takefocus=0,
                                   command=self.save_settings)
         self.save_btn.pack(side=tk.LEFT)
-        b2 = tk.Button(btns, text='還原成目前設定', font=('DejaVu Sans', 10),
+        b2 = tk.Button(btns, text='還原成目前設定', font=F(10),
                        bg='#5a5a5a', fg=FG, takefocus=0,
                        command=lambda: self._load_form(self.gui.settings))
         b2.pack(side=tk.LEFT, padx=(8, 0))
-        b3 = tk.Button(btns, text='填入預設值', font=('DejaVu Sans', 10),
+        b3 = tk.Button(btns, text='填入預設值', font=F(10),
                        bg='#5a5a5a', fg=FG, takefocus=0,
                        command=lambda: self._load_form(gui_settings.DEFAULTS))
         b3.pack(side=tk.LEFT, padx=(8, 0))
         self._inputs += [self.save_btn, b2, b3]
         self.save_msg = tk.Label(left, text='', bg=BG, fg=FG_DIM, anchor=tk.W,
-                                 justify=tk.LEFT, wraplength=560, font=('DejaVu Sans', 9))
+                                 justify=tk.LEFT, font=F(9))
+        auto_wrap(self.save_msg)
         self.save_msg.pack(fill=tk.X, pady=(4, 0))
 
         self.status = tk.Text(right, bg='#141414', fg='#c8c8c8', font=MONO_SM,
@@ -199,7 +204,7 @@ class SettingsPage:
         for tag, color in (('ok', OK), ('warn', WARN), ('bad', BAD),
                            ('dim', FG_DIM), ('head', INFO)):
             self.status.tag_configure(tag, foreground=color)
-        self.status.tag_configure('head', font=('DejaVu Sans Mono', 10, 'bold'))
+        self.status.tag_configure('head', font=F(10, 'bold', mono=True))
 
     def _section(self, parent, title):
         frame = ttk.LabelFrame(parent, text=title, padding=6)
@@ -246,7 +251,7 @@ class SettingsPage:
                 ent.pack(side=tk.LEFT)
                 default = gui_settings.DEFAULTS[g][key]
                 tk.Label(row, text=f'{unit}   範圍 {lo:g}~{hi:g}，預設 {default:g}',
-                         bg=BG, fg=FG_DIM, font=('DejaVu Sans', 9)).pack(side=tk.LEFT, padx=6)
+                         bg=BG, fg=FG_DIM, font=F(9)).pack(side=tk.LEFT, padx=6)
                 self.param_vars[(g, key)] = var
                 self._inputs.append(ent)
             if group == 'gripper':
@@ -278,24 +283,25 @@ class SettingsPage:
             self._inputs.append(box)
         row = tk.Frame(f, bg=BG)
         row.pack(fill=tk.X, pady=(4, 0))
-        self.scan_btn = tk.Button(row, text='重新掃描', font=('DejaVu Sans', 10),
+        self.scan_btn = tk.Button(row, text='重新掃描', font=F(10),
                                   bg='#5a5a5a', fg=FG, takefocus=0, command=self.rescan)
         self.scan_btn.pack(side=tk.LEFT)
-        swap = tk.Button(row, text='左右 CAN 對調', font=('DejaVu Sans', 10),
+        swap = tk.Button(row, text='左右 CAN 對調', font=F(10),
                          bg='#5a5a5a', fg=FG, takefocus=0, command=self._swap_can)
         swap.pack(side=tk.LEFT, padx=(8, 0))
-        self.map_save_btn = tk.Button(row, text='儲存對應', font=('DejaVu Sans', 10, 'bold'),
+        self.map_save_btn = tk.Button(row, text='儲存對應', font=F(10, 'bold'),
                                       bg=INFO, fg='white', takefocus=0,
                                       command=self.save_mapping)
         self.map_save_btn.pack(side=tk.LEFT, padx=(8, 0))
         self._inputs += [swap, self.map_save_btn]
         self.map_msg = tk.Label(f, text='', bg=BG, fg=FG_DIM, anchor=tk.W, justify=tk.LEFT,
-                                wraplength=560, font=('DejaVu Sans', 9))
+                                font=F(9))
+        auto_wrap(self.map_msg)
         self.map_msg.pack(fill=tk.X, pady=(4, 0))
-        tk.Label(f, text='U2D2（leader / 夾爪）的序列埠用 udev 規則固定名稱，'
-                         '要改請在主機跑 setup_u2d2_udev.py。目前狀態見右邊。',
-                 bg=BG, fg=FG_DIM, anchor=tk.W, justify=tk.LEFT, wraplength=560,
-                 font=('DejaVu Sans', 9)).pack(fill=tk.X)
+        auto_wrap(tk.Label(f, text='U2D2（leader / 夾爪）的序列埠用 udev 規則固定名稱，'
+                                   '要改請在主機跑 setup_u2d2_udev.py。目前狀態見右邊。',
+                           bg=BG, fg=FG_DIM, anchor=tk.W, justify=tk.LEFT,
+                           font=F(9))).pack(fill=tk.X)
 
     # ==================================================================
     # 表單 ↔ 設定
