@@ -118,7 +118,8 @@ GUI 會自己啟動 leader、bridge 和 gripper_node。使用 GUI 時不要另�
 側面相機預設轉 180°，跟原版收資料程式和部署端 `arm_io.py` 一樣。
 
 第五頁「回報問題」：填標題和描述後送出，會自動附上當下狀態、log 和截圖，
-存在 `ros2_ws/config/bug_reports/`，並上傳到 Google Drive（設定方式見 `DEPLOY.md`）。
+存在 `ros2_ws/config/bug_reports/`，並上傳到 Google Drive。
+上傳只要在 script.google.com 貼一段 GUI 產生的程式碼並部署，步驟見 `DEPLOY.md`「問題回報上傳」。
 在任何一頁按 F12，會先截圖再跳到回報頁。
 
 第四頁「設定 / 硬體」隨時可以進，但要輸入密碼。離開這一頁或 5 分鐘沒操作會自動上鎖。

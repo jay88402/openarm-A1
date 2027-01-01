@@ -10,14 +10,15 @@ bug_report.py - 問題回報：存到本機，並上傳到 Google Drive
 再打包成同名的 .zip。上傳成功後在資料夾裡留 upload.json 記錄。
 沒網路或還沒連結 Google Drive 時先留在本機，之後按「重新上傳」或下次開 GUI 會自動補傳。
 
-Google Drive 連結（一次性設定，見 DEPLOY.md「問題回報上傳」）：
-    1. 在 Google Cloud 建立 OAuth 用戶端，類型選「電視和受限輸入裝置」
-    2. 把用戶端 ID / 密鑰填進 GUI 回報頁（存到 config/google_drive.json）
-    3. 按「連結 Google Drive」，用手機打開畫面上的網址、輸入代碼、同意
-權限只要 drive.file：程式只能看到自己建立的檔案，碰不到雲端硬碟裡的其他東西。
-程式會在你的雲端硬碟建立「OpenArm 問題回報」資料夾，之後都上傳到那裡。
+上傳到 Google Drive 有兩種方式（見 DEPLOY.md「問題回報上傳」）：
 
-憑證檔（google_drive.json、.google_drive_token.json）不要 commit，已列在 .gitignore。
+  A. Apps Script（推薦）：在 script.google.com 貼一段程式、部署成網頁應用程式，
+     把網址貼進 GUI。不用開 Google Cloud 專案，也不會每 7 天過期。
+     設定存在 config/bug_upload.json。
+  B. Google Cloud OAuth：建立「電視和受限輸入裝置」用戶端，用手機輸入代碼授權。
+     設定存在 config/google_drive.json、.google_drive_token.json。
+兩種都設定時用 A。兩種都會把檔案放進雲端硬碟的「OpenArm 問題回報」資料夾。
+設定檔不要 commit，已列在 .gitignore。
 """
 
 import datetime
@@ -25,6 +26,7 @@ import json
 import os
 import platform
 import re
+import secrets
 import socket
 import threading
 import time
@@ -371,19 +373,214 @@ class Drive:
         return r
 
     def upload_report(self, folder):
-        """上傳 report.md 和 .zip，在資料夾裡寫 upload.json。"""
-        name = os.path.basename(folder)
-        rec = {'ok': False, 'time': datetime.datetime.now().isoformat(timespec='seconds')}
+        return _upload_report(self, folder)
+
+
+# ==========================================
+# 方式 A：Apps Script 網頁應用程式
+# ==========================================
+
+APPS_SCRIPT = r"""// OpenArm 問題回報上傳
+// 貼到 script.google.com 的新專案，取代原本的內容，然後：
+//   部署 → 新增部署作業 → 類型選「網頁應用程式」
+//   執行身分：我　　誰可以存取：任何人
+// 按「部署」並授權，把「網頁應用程式網址」貼回 OpenArm GUI 的回報頁。
+//
+// SECRET 是 GUI 產生的密碼。沒有這組密碼的人，就算拿到網址也傳不進來。
+
+const SECRET = '__SECRET__';
+const FOLDER_NAME = '__FOLDER__';
+
+function doPost(e) {
+  try {
+    const req = JSON.parse(e.postData.contents);
+    if (req.secret !== SECRET) return reply({ok: false, error: '密碼錯誤'});
+    const folder = getFolder();
+    if (req.action === 'ping') return reply({ok: true, folder: folder.getUrl()});
+    const blob = Utilities.newBlob(Utilities.base64Decode(req.data),
+                                   req.mime || 'application/octet-stream', req.name);
+    const file = folder.createFile(blob);
+    return reply({ok: true, url: file.getUrl(), folder: folder.getUrl()});
+  } catch (err) {
+    return reply({ok: false, error: String(err)});
+  }
+}
+
+function doGet() {
+  return reply({ok: true, app: 'openarm-bug-upload'});
+}
+
+function getFolder() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const id = props.getProperty('FOLDER_ID');
+    if (id) {
+      try {
+        const f = DriveApp.getFolderById(id);
+        if (!f.isTrashed()) return f;
+      } catch (err) {}
+    }
+    const f = DriveApp.createFolder(FOLDER_NAME);
+    props.setProperty('FOLDER_ID', f.getId());
+    return f;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function reply(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+      .setMimeType(ContentService.MimeType.JSON);
+}
+"""
+
+SCRIPT_URL_RE = re.compile(r'^https://script\.google\.com/(?:a/macros/[^/]+|macros)/s/[\w-]+/exec$')
+
+
+class ScriptUploader:
+    """方式 A。GUI 把檔案用 base64 包在 JSON 裡 POST 給 Apps Script，
+    Apps Script 用你的帳號把檔案存進雲端硬碟。"""
+
+    def __init__(self):
+        self.path = os.path.join(config_dir(), 'bug_upload.json')
+
+    def config(self):
         try:
-            md = self.upload_file(os.path.join(folder, 'report.md'), f'{name}.md',
+            with open(self.path) as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _write(self, data):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, 'w') as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        _chmod600(self.path)
+
+    def secret(self):
+        """這台電腦用的密碼，第一次呼叫時產生並存起來。"""
+        c = self.config()
+        if not c.get('secret'):
+            c['secret'] = secrets.token_urlsafe(16)
+            c['_note'] = '不要 commit 這個檔案'
+            self._write(c)
+        return c['secret']
+
+    def script_code(self, folder_name=DEFAULT_FOLDER):
+        return (APPS_SCRIPT.replace('__SECRET__', self.secret())
+                .replace('__FOLDER__', folder_name))
+
+    def save_url(self, url):
+        url = url.strip()
+        if url.endswith('/dev'):
+            raise ValueError('這是測試用網址（結尾 /dev），請用部署後的網址（結尾 /exec）')
+        if not SCRIPT_URL_RE.match(url):
+            raise ValueError('網址格式不對，應該像 https://script.google.com/macros/s/……/exec')
+        c = self.config()
+        c['url'] = url
+        c.pop('folder_url', None)
+        self._write(c)
+
+    def status(self):
+        c = self.config()
+        return 'configured' if c.get('url') and c.get('secret') else 'not_configured'
+
+    def folder_url(self):
+        return self.config().get('folder_url')
+
+    def clear(self):
+        c = self.config()
+        c.pop('url', None)
+        c.pop('folder_url', None)
+        self._write(c)
+
+    def _call(self, payload):
+        c = self.config()
+        if not c.get('url'):
+            raise DriveError('還沒設定 Apps Script 網址')
+        body = json.dumps(dict(payload, secret=c.get('secret'))).encode()
+        # Apps Script 會先回 302 轉到 script.googleusercontent.com，urllib 會自動跟過去取結果
+        req = urllib.request.Request(c['url'], data=body, method='POST',
+                                     headers={'Content-Type': 'application/json'})
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT * 2) as r:
+                raw = r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise DriveError('Google 拒絕存取：部署時「誰可以存取」要選「任何人」')
+            if e.code == 404:
+                raise DriveError('找不到這個網址：確認是部署後的網址，而且部署沒有被刪除')
+            raise DriveError(f'Apps Script 回應 HTTP {e.code}')
+        except urllib.error.URLError as e:
+            raise DriveError(f'連不上網路：{e.reason}')
+        except (TimeoutError, socket.timeout):
+            raise DriveError('連線逾時')
+        try:
+            r = json.loads(raw)
+        except Exception:
+            text = raw[:200].decode('utf-8', 'replace')
+            if '<html' in text.lower():
+                raise DriveError('網址回傳的是登入頁，不是結果：部署時「執行身分」選「我」、'
+                                 '「誰可以存取」選「任何人」')
+            raise DriveError(f'看不懂 Apps Script 的回應：{text}')
+        if not r.get('ok'):
+            err = r.get('error') or r
+            if err == '密碼錯誤':
+                err = ('密碼錯誤：Apps Script 裡的 SECRET 跟這台電腦的不同。'
+                       '重新按「複製 Apps Script 程式碼」貼上，再部署一次')
+            raise DriveError(str(err))
+        if r.get('folder'):
+            c = self.config()
+            if c.get('folder_url') != r['folder']:
+                c['folder_url'] = r['folder']
+                self._write(c)
+        return r
+
+    def test(self):
+        """確認網址、密碼都正確，回傳資料夾網址。不會建立檔案。"""
+        return self._call({'action': 'ping'}).get('folder')
+
+    def upload_file(self, path, name=None, mime='application/octet-stream'):
+        import base64
+        with open(path, 'rb') as f:
+            data = base64.b64encode(f.read()).decode()
+        r = self._call({'name': name or os.path.basename(path), 'mime': mime, 'data': data})
+        return {'webViewLink': r.get('url')}
+
+    def upload_report(self, folder):
+        return _upload_report(self, folder)
+
+
+def get_uploader():
+    """回傳目前要用的上傳方式；都沒設定回 None。Apps Script 優先。"""
+    s = ScriptUploader()
+    if s.status() == 'configured':
+        return s
+    d = Drive()
+    if d.status() == 'linked':
+        return d
+    return None
+
+
+def _upload_report(uploader, folder):
+    """上傳 report.md 和 .zip，在資料夾裡寫 upload.json。"""
+    name = os.path.basename(folder)
+    rec = {'ok': False, 'time': datetime.datetime.now().isoformat(timespec='seconds'),
+           'via': type(uploader).__name__}
+    try:
+        md = uploader.upload_file(os.path.join(folder, 'report.md'), f'{name}.md',
                                   'text/markdown')
-            zp = self.upload_file(folder + '.zip', f'{name}.zip', 'application/zip')
-            rec.update(ok=True, md=md.get('webViewLink'), zip=zp.get('webViewLink'))
-        except DriveError as e:
-            rec['error'] = str(e)
-        with open(os.path.join(folder, 'upload.json'), 'w') as f:
-            json.dump(rec, f, indent=2, ensure_ascii=False)
-        return rec
+        zp = uploader.upload_file(folder + '.zip', f'{name}.zip', 'application/zip')
+        rec.update(ok=True, md=md.get('webViewLink'), zip=zp.get('webViewLink'))
+    except DriveError as e:
+        rec['error'] = str(e)
+    except Exception as e:
+        rec['error'] = f'{type(e).__name__}: {e}'
+    with open(os.path.join(folder, 'upload.json'), 'w') as f:
+        json.dump(rec, f, indent=2, ensure_ascii=False)
+    return rec
 
 
 def _explain(r, prefix):

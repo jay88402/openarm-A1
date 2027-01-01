@@ -5,6 +5,7 @@ bug_page.py - GUI 的「回報問題」頁
 填標題和描述按送出，GUI 會自動附上：當下各步驟狀態、手臂 / 夾爪 / leader 狀態、
 bypass 與參數、最近 2000 行輸出、切到這一頁之前的畫面截圖。
 先存在本機（config/bug_reports/），再上傳到 Google Drive。上傳失敗會留著之後補傳。
+上傳方式：A. Apps Script（推薦，貼一段程式就好）　B. Google Cloud OAuth（進階）
 也可以在任何一頁按 F12：先截圖，再跳到這一頁。
 """
 
@@ -43,7 +44,8 @@ class BugPage:
     def __init__(self, parent, gui):
         self.parent = parent
         self.gui = gui
-        self.drive = bug_report.Drive()
+        self.drive = bug_report.Drive()           # 方式 B：Google Cloud OAuth
+        self.script = bug_report.ScriptUploader() # 方式 A：Apps Script（推薦）
         self.screenshot = None
         self._busy = False
         self._link_stop = None
@@ -144,49 +146,129 @@ class BugPage:
         self.form_msg.pack(fill=tk.X, pady=(6, 0))
 
     def _build_drive(self, f):
-        box = ttk.LabelFrame(f, text='Google Drive', padding=8)
+        box = ttk.LabelFrame(f, text='上傳到 Google Drive', padding=8)
         box.pack(fill=tk.X)
         self.drive_status = auto_wrap(tk.Label(box, text='', bg=BG, fg=FG, font=F(10, 'bold'),
                                                anchor=tk.W, justify=tk.LEFT))
         self.drive_status.pack(fill=tk.X)
 
-        self.cfg_frame = tk.Frame(box, bg=BG)
+        # ---- 方式 A：Apps Script ----
+        a = tk.Frame(box, bg=BG)
+        a.pack(fill=tk.X, pady=(6, 0))
+        auto_wrap(tk.Label(
+            a, text='設定方式（只要做一次）：\n'
+                    '1. 按「複製 Apps Script 程式碼」\n'
+                    '2. 打開 script.google.com →「新專案」→ 全部換成剛複製的內容 → 儲存\n'
+                    '3. 「部署」→「新增部署作業」→ 類型「網頁應用程式」，'
+                    '執行身分「我」、誰可以存取「任何人」→ 部署並授權\n'
+                    '4. 把「網頁應用程式網址」貼到下面，按「儲存並測試」',
+            bg=BG, fg=FG_DIM, font=F(9), anchor=tk.W, justify=tk.LEFT)).pack(fill=tk.X)
+        row = tk.Frame(a, bg=BG)
+        row.pack(fill=tk.X, pady=(4, 0))
+        tk.Button(row, text='複製 Apps Script 程式碼', font=F(10, 'bold'), bg=INFO, fg='white',
+                  takefocus=0, command=self.copy_script).pack(side=tk.LEFT)
+        row = tk.Frame(a, bg=BG)
+        row.pack(fill=tk.X, pady=(4, 0))
+        tk.Label(row, text='網址', bg=BG, fg=FG, font=F(10), width=5,
+                 anchor=tk.W).pack(side=tk.LEFT)
+        self.url_var = tk.StringVar(value=self.script.config().get('url', ''))
+        tk.Entry(row, textvariable=self.url_var, font=F(9, mono=True), bg='#141414', fg=FG,
+                 insertbackground=FG).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        row = tk.Frame(a, bg=BG)
+        row.pack(fill=tk.X, pady=(4, 0))
+        self.test_btn = tk.Button(row, text='儲存並測試', font=F(10, 'bold'), bg=OK, fg='white',
+                                  takefocus=0, command=self.save_script_url)
+        self.test_btn.pack(side=tk.LEFT)
+        tk.Button(row, text='清除網址', font=F(10), bg='#5a5a5a', fg=FG, takefocus=0,
+                  command=self.clear_script_url).pack(side=tk.LEFT, padx=(8, 0))
+        self.adv_btn = tk.Button(row, text='進階：改用 Google Cloud OAuth', font=F(9),
+                                 bg='#3a3a3a', fg=FG_DIM, takefocus=0, command=self._toggle_adv)
+        self.adv_btn.pack(side=tk.RIGHT)
+
+        # ---- 方式 B：Google Cloud OAuth（預設收起來）----
+        self.adv = tk.Frame(box, bg=BG)
+        auto_wrap(tk.Label(self.adv, text='方式 B 需要在 Google Cloud 建立「電視和受限輸入裝置」'
+                                          '用戶端，步驟見 DEPLOY.md。有設定方式 A 時優先用 A。',
+                           bg=BG, fg=FG_DIM, font=F(9), anchor=tk.W,
+                           justify=tk.LEFT)).pack(fill=tk.X, pady=(6, 0))
         self.id_var = tk.StringVar(value=self.drive.config().get('client_id', ''))
         self.secret_var = tk.StringVar(value=self.drive.config().get('client_secret', ''))
         for label, var, show in (('用戶端 ID', self.id_var, ''),
                                  ('用戶端密鑰', self.secret_var, '●')):
-            row = tk.Frame(self.cfg_frame, bg=BG)
+            row = tk.Frame(self.adv, bg=BG)
             row.pack(fill=tk.X, pady=1)
             tk.Label(row, text=label, bg=BG, fg=FG, font=F(10), width=10,
                      anchor=tk.W).pack(side=tk.LEFT)
             tk.Entry(row, textvariable=var, show=show, font=F(9, mono=True), bg='#141414',
                      fg=FG, insertbackground=FG).pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tk.Button(self.cfg_frame, text='儲存用戶端設定', font=F(10), bg='#5a5a5a', fg=FG,
-                  takefocus=0, command=self.save_client).pack(anchor=tk.W, pady=(4, 0))
-        auto_wrap(tk.Label(self.cfg_frame,
-                           text='用戶端在 Google Cloud Console 建立，類型選「電視和受限輸入裝置」。'
-                                '步驟見 DEPLOY.md「問題回報上傳」。',
-                           bg=BG, fg=FG_DIM, font=F(9), anchor=tk.W,
-                           justify=tk.LEFT)).pack(fill=tk.X, pady=(4, 0))
-
-        row = tk.Frame(box, bg=BG)
-        row.pack(fill=tk.X, pady=(6, 0))
+        row = tk.Frame(self.adv, bg=BG)
+        row.pack(fill=tk.X, pady=(4, 0))
+        tk.Button(row, text='儲存用戶端設定', font=F(10), bg='#5a5a5a', fg=FG,
+                  takefocus=0, command=self.save_client).pack(side=tk.LEFT)
         self.link_btn = tk.Button(row, text='連結 Google Drive', font=F(10, 'bold'), bg=INFO,
                                   fg='white', takefocus=0, command=self.start_link)
-        self.link_btn.pack(side=tk.LEFT)
+        self.link_btn.pack(side=tk.LEFT, padx=(8, 0))
         self.unlink_btn = tk.Button(row, text='取消連結', font=F(10), bg='#5a5a5a', fg=FG,
                                     takefocus=0, command=self.unlink)
         self.unlink_btn.pack(side=tk.LEFT, padx=(8, 0))
-        self.cfg_toggle = tk.Button(row, text='用戶端設定', font=F(10), bg='#5a5a5a', fg=FG,
-                                    takefocus=0, command=self._toggle_cfg)
-        self.cfg_toggle.pack(side=tk.LEFT, padx=(8, 0))
-
-        # 授權代碼（連結時顯示大字）
-        self.code_lbl = tk.Label(box, text='', bg=BG, fg=WARN, font=F(18, 'bold'),
+        self.code_lbl = tk.Label(self.adv, text='', bg=BG, fg=WARN, font=F(16, 'bold'),
                                  anchor=tk.W, justify=tk.LEFT)
         self.code_lbl.pack(fill=tk.X, pady=(6, 0))
-        self._cfg_shown = False
+        self._adv_shown = False
         self._refresh_drive()
+
+    def _toggle_adv(self):
+        if self._adv_shown:
+            self.adv.pack_forget()
+        else:
+            self.adv.pack(fill=tk.X)
+        self._adv_shown = not self._adv_shown
+
+    # ---- 方式 A ----
+
+    def copy_script(self):
+        code = self.script.script_code()
+        path = os.path.join(bug_report.config_dir(), 'openarm_bug_upload.gs')
+        try:
+            with open(path, 'w') as fp:
+                fp.write(code)
+        except Exception:
+            path = None
+        try:
+            root = self.parent.winfo_toplevel()
+            root.clipboard_clear()
+            root.clipboard_append(code)
+            root.update_idletasks()
+            msg = '✓ 已複製到剪貼簿，貼到 script.google.com 的新專案。'
+        except Exception:
+            msg = '剪貼簿無法使用。'
+        if path:
+            msg += f'\n（程式碼也存在 {path}，剪貼簿不能用時可以打開這個檔案複製）'
+        self.form_msg.config(text=msg, fg=OK)
+
+    def save_script_url(self):
+        try:
+            self.script.save_url(self.url_var.get())
+        except ValueError as e:
+            self.form_msg.config(text=f'✗ {e}', fg=BAD)
+            return
+        self.test_btn.config(state=tk.DISABLED, text='測試中…')
+        self.form_msg.config(text='測試中…', fg=FG_DIM)
+
+        def work():
+            try:
+                folder = self.script.test()
+                self._msg = (f'✓ 連線成功，回報會上傳到：{folder}', OK)
+                self._upload_after_link = True
+            except Exception as e:
+                self._msg = (f'✗ 測試失敗：{e}', BAD)
+            self._test_done = True
+        threading.Thread(target=work, daemon=True).start()
+
+    def clear_script_url(self):
+        self.script.clear()
+        self.url_var.set('')
+        self._msg = ('已清除 Apps Script 網址', FG_DIM)
 
     def _build_list(self, f):
         box = ttk.LabelFrame(f, text='回報紀錄（新的在上面）', padding=6)
@@ -205,13 +287,6 @@ class BugPage:
         self.list_text.tag_configure('bad', foreground=BAD)
         self.list_text.tag_configure('wait', foreground=WARN)
         self.list_text.config(state=tk.DISABLED)
-
-    def _toggle_cfg(self):
-        if self._cfg_shown:
-            self.cfg_frame.pack_forget()
-        else:
-            self.cfg_frame.pack(fill=tk.X, pady=(6, 0), after=self.drive_status)
-        self._cfg_shown = not self._cfg_shown
 
     # ==================================================================
     # 截圖
@@ -294,11 +369,11 @@ class BugPage:
         self.gui.log(f'已存問題回報：{folder}')
         self.clear(keep_reporter=True)
         self._refresh_list = True
-        if self.drive.status() == 'linked':
+        if bug_report.get_uploader() is not None:
             self.form_msg.config(text='✓ 已存到本機，上傳中…', fg=OK)
             self._upload_bg([folder])
         else:
-            self.form_msg.config(text='✓ 已存到本機。還沒連結 Google Drive，連結後會補傳。',
+            self.form_msg.config(text='✓ 已存到本機。還沒設定 Google Drive 上傳，設定後會補傳。',
                                  fg=WARN)
 
     def clear(self, keep_reporter=True):
@@ -319,17 +394,22 @@ class BugPage:
             return
         self._busy = True
 
+        uploader = bug_report.get_uploader()
+        if uploader is None:
+            self._busy = False
+            return
+
         def work():
             ok = bad = 0
             last_err = None
             for folder in folders:
-                rec = self.drive.upload_report(folder)
+                rec = uploader.upload_report(folder)
                 if rec.get('ok'):
                     ok += 1
                 else:
                     bad += 1
                     last_err = rec.get('error')
-                    if '連不上網路' in (last_err or '') or '授權' in (last_err or ''):
+                    if any(k in (last_err or '') for k in ('連不上網路', '授權', '密碼', '拒絕', '登入頁')):
                         break     # 沒網路或授權失效，後面的也不用試了
             if bad:
                 self._msg = (f'上傳：成功 {ok}、失敗 {bad}。{last_err}', BAD)
@@ -344,14 +424,14 @@ class BugPage:
         if not pend:
             self.form_msg.config(text='沒有未上傳的回報', fg=FG_DIM)
             return
-        if self.drive.status() != 'linked':
-            self.form_msg.config(text='✗ 還沒連結 Google Drive', fg=BAD)
+        if bug_report.get_uploader() is None:
+            self.form_msg.config(text='✗ 還沒設定 Google Drive 上傳', fg=BAD)
             return
         self.form_msg.config(text=f'重新上傳 {len(pend)} 筆…', fg=FG_DIM)
         self._upload_bg(pend)
 
     def retry_pending_quiet(self):
-        if self.drive.status() == 'linked' and bug_report.pending_reports():
+        if bug_report.get_uploader() is not None and bug_report.pending_reports():
             self._upload_bg(bug_report.pending_reports())
 
     def save_client(self):
@@ -365,9 +445,7 @@ class BugPage:
 
     def start_link(self):
         if self.drive.status() == 'not_configured':
-            self._msg = ('✗ 先填用戶端 ID / 密鑰（按「用戶端設定」）', BAD)
-            if not self._cfg_shown:
-                self._toggle_cfg()
+            self._msg = ('✗ 先填用戶端 ID / 密鑰並儲存', BAD)
             return
         if self._link_stop is not None:
             return
@@ -400,6 +478,9 @@ class BugPage:
     # ==================================================================
 
     def update(self):
+        if getattr(self, '_test_done', False):
+            self._test_done = False
+            self.test_btn.config(state=tk.NORMAL, text='儲存並測試')
         if self._msg:
             text, color = self._msg
             self._msg = None
@@ -420,17 +501,22 @@ class BugPage:
             self._render_list()
 
     def _refresh_drive(self):
-        st = self.drive.status()
-        if st == 'not_configured':
-            self.drive_status.config(text='尚未設定：回報只會存在本機', fg=WARN)
-        elif st == 'not_linked':
-            self.drive_status.config(text='已有用戶端設定，還沒連結帳號', fg=WARN)
-        else:
+        up = bug_report.get_uploader()
+        if isinstance(up, bug_report.ScriptUploader):
+            url = up.folder_url()
+            self.drive_status.config(
+                text='✓ 已設定（Apps Script），回報會上傳到「' + bug_report.DEFAULT_FOLDER + '」'
+                     + (f'\n{url}' if url else '\n（還沒測試成功過，按「儲存並測試」）'),
+                fg=OK if url else WARN)
+        elif isinstance(up, bug_report.Drive):
             url = self.drive.folder_url()
             self.drive_status.config(
-                text='已連結，回報會上傳到「' +
+                text='✓ 已連結（Google Cloud OAuth），回報會上傳到「' +
                      (self.drive.config().get('folder_name') or bug_report.DEFAULT_FOLDER) +
                      '」' + (f'\n{url}' if url else ''), fg=OK)
+        else:
+            self.drive_status.config(text='尚未設定：回報只會存在本機', fg=WARN)
+        st = self.drive.status()
         if self._link_stop is None:
             self.link_btn.config(state=tk.NORMAL,
                                  text='重新連結' if st == 'linked' else '連結 Google Drive')
