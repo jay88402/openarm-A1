@@ -513,7 +513,7 @@ class SystemMonitorNode(Node):
         self._stamps = {}
         self._estop = False
         self._leader_enabled = False
-        # bypass：錄製時沒使用的手臂 / 夾爪補 0（由 GUI 依第三頁設定呼叫 set_fill）
+        # bypass：錄製時沒使用的手臂 / 夾爪補 0（由 GUI 依設定頁的 bypass 呼叫 set_fill）
         self._fill_arms = ('left', 'right')
         self._fill_gripper = True
 

@@ -146,7 +146,7 @@ python3 ros2_ws/src/openarm_teleop/openarm_teleop/bridge_gui.py           # brid
 ```
 
 demo 的零位確認有兩顆會超出範圍，按「把目前姿態設為零點」後就能通過。
-demo 的第三頁可以試 bypass，但不會寫入任何設定檔。
+demo 的第四頁（設定）可以試 bypass，但不會寫入任何設定檔。
 
 ## 遙操作（不使用 GUI）
 

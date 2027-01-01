@@ -313,7 +313,7 @@ class OpenArmGUI:
         self._blink_n = 0
         self._can_map = None        # 步驟③ 實際帶起的介面，步驟④ 原樣交給 bridge
 
-        # 第三頁的設定（bypass / 參數），每台電腦一份
+        # 設定頁的設定（bypass / 參數），每台電腦一份
         self.settings, self._settings_msg = gui_settings.load()
 
         # 與 bridge.py 共用同一份 hardware_map.json，兩邊才會帶起同一組介面
@@ -385,7 +385,7 @@ class OpenArmGUI:
                     font=F(11, 'bold'))
 
     # ==================================================================
-    # 設定（第三頁）
+    # 設定（設定頁）
     # ==================================================================
 
     def log(self, text):
@@ -402,7 +402,7 @@ class OpenArmGUI:
         return gui_settings.apply_to_snapshot(self.monitor.snapshot(), self.settings)
 
     def apply_settings(self, cfg):
-        """第三頁按「儲存並套用」後呼叫。只會在沒有節點執行時被呼叫。"""
+        """設定頁按「儲存並套用」後呼叫。只會在沒有節點執行時被呼叫。"""
         self.settings = cfg
         self.monitor.set_fill(gui_settings.active_arms(cfg), not cfg['bypass']['gripper'])
         self._can_map = None
@@ -837,7 +837,7 @@ class OpenArmGUI:
             self.supervisor.stop('gripper')
             self.supervisor.stop('bridge')
 
-        # 參數用環境變數帶進去（第三頁的設定）；CAN 介面用步驟③ 實際帶起的那組
+        # 參數用環境變數帶進去（設定頁的設定）；CAN 介面用步驟③ 實際帶起的那組
         env = gui_settings.to_env(self.settings, 'bridge')
         cmap = self._can_map or resolve_can_map(gui_settings.active_arms(self.settings))[0]
         if 'left' in cmap:

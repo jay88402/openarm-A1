@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gui_settings.py - openarm_gui 第三頁的設定：bypass、安全參數、夾爪參數
+gui_settings.py - openarm_gui 設定頁與相機頁的設定：bypass、安全參數、夾爪參數、相機方向
 
 設定存在 ros2_ws/config/gui_settings.<主機名稱>.json，每台電腦一份。
 GUI 啟動 bridge / gripper_node 時，把這些值轉成環境變數帶進去（見 to_env）。
@@ -168,7 +168,7 @@ def save(cfg):
     path = settings_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     data = copy.deepcopy(cfg)
-    data['_note'] = '由 openarm_gui 第三頁寫入。每台電腦一份。'
+    data['_note'] = '由 openarm_gui 設定頁 / 相機頁寫入。每台電腦一份。'
     data['_host'] = socket.gethostname()
     tmp = path + '.tmp'
     with open(tmp, 'w') as f:

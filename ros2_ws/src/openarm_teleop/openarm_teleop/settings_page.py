@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-settings_page.py - openarm_gui 第三頁：設定與硬體狀態（需要密碼）
+settings_page.py - openarm_gui 第四頁：設定與硬體狀態（需要密碼）
 
     左邊：bypass、安全參數、夾爪參數、裝置對應
     右邊：連上後的硬體狀態（節點、leader、手臂各關節、夾爪、CAN、相機）
@@ -113,7 +113,7 @@ class SettingsPage:
             self._load_form(self.gui.settings)
             self.lock_frame.pack_forget()
             self.body.pack(fill=tk.BOTH, expand=True)
-            self.gui.log('🔓 第三頁已解鎖')
+            self.gui.log('🔓 設定頁已解鎖')
             if self._scan['when'] is None:
                 self.rescan()
         else:
@@ -133,7 +133,7 @@ class SettingsPage:
         self.body.pack_forget()
         self.lock_frame.pack(fill=tk.BOTH, expand=True)
         self.pw_msg.config(text=why, fg=FG_DIM)
-        self.gui.log('🔒 第三頁已上鎖' + (f'（{why}）' if why else ''))
+        self.gui.log('🔒 設定頁已上鎖' + (f'（{why}）' if why else ''))
 
     def _touch(self, _e=None):
         if self.unlocked:
@@ -323,6 +323,8 @@ class SettingsPage:
                 'safety': {}, 'gripper': {'oc_protect': self.oc_var.get()}}
         for (g, key), var in self.param_vars.items():
             data[g][key] = var.get().strip()
+        # 相機方向在 ③ 相機頁設定，這頁不改，但存檔時要保留，不然會被蓋回預設值
+        data['cameras'] = dict(self.gui.settings.get('cameras') or {})
         return data
 
     def nodes_running(self):

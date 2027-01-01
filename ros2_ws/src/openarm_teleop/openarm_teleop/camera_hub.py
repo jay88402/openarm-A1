@@ -20,6 +20,7 @@ import time
 import numpy as np
 
 ORIENT_CHOICES = ('none', 'rot180', 'hflip', 'vflip')
+STALE_S = 1.0        # 超過這麼久沒有新畫面就當作沒有畫面（線鬆了、相機當掉）
 ORIENT_LABELS = {'none': '不翻轉', 'rot180': '旋轉 180°',
                  'hflip': '左右鏡像', 'vflip': '上下翻轉'}
 CAMERA_LABELS = {'left_gripper': '左夾爪相機', 'right_gripper': '右夾爪相機',
@@ -75,6 +76,7 @@ class CameraGrabber:
         self.error = None
         self.frame_count = 0
         self.fps = 0.0
+        self.stamp = 0.0             # 最新一張的時間（monotonic）
         self._lock = threading.Lock()
         self._running = False
         self._thread = None
@@ -130,6 +132,7 @@ class CameraGrabber:
             with self._lock:
                 self.frame = rgb
                 self.frame_count += 1
+                self.stamp = now
                 if dt > 0:
                     self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt) if self.fps else 1.0 / dt
                 if self.actual is None or self.actual != (rgb.shape[1], rgb.shape[0]):
@@ -215,6 +218,10 @@ class CameraHub:
         frame, n = cam.latest()
         if frame is None:
             return None
+        # 相機斷線時 frame 會停在最後一張。不能把凍結的畫面當成新畫面錄進去
+        stamp = getattr(cam, 'stamp', None)
+        if stamp is not None and time.monotonic() - stamp > STALE_S:
+            return None
         mode = self._get_orient().get(key, 'none')
         hit = self._cache.get(key)
         if hit and hit[0] == n and hit[1] == mode:
@@ -229,8 +236,13 @@ class CameraHub:
         cam = self.grabbers.get(key)
         inf['open'] = cam is not None and cam.error is None
         if cam is not None:
+            err = cam.error or inf.get('error')
+            stamp = getattr(cam, 'stamp', None)
+            if not err and stamp is not None and cam.frame_count and \
+                    time.monotonic() - stamp > STALE_S:
+                err = f'{time.monotonic() - stamp:.0f} 秒沒有新畫面'
             inf.update(actual=cam.actual, fourcc=cam.fourcc, fps=cam.fps,
-                       frames=cam.frame_count, error=cam.error or inf.get('error'))
+                       frames=cam.frame_count, error=err)
         return inf
 
     def close(self):

@@ -126,7 +126,7 @@ class RecordPage:
         self.parent = parent
         self.hub = hub
         self._on_zoom = on_zoom
-        # 第三頁的相機 bypass：沒有相機也能錄，缺的畫面存成黑色
+        # 設定頁的相機 bypass：沒有相機也能錄，缺的畫面存成黑色
         self.allow_missing_cameras = bool(allow_missing_cameras)
         self.bypass = list(bypass or [])
         self.monitor = monitor
@@ -286,7 +286,7 @@ class RecordPage:
 
     @staticmethod
     def _hotkey(event, fn):
-        """在輸入框裡打字（例如第三頁的密碼、參數）時，R / S / D 不能被當成快捷鍵。"""
+        """在輸入框裡打字（例如設定頁的密碼、參數）時，R / S / D 不能被當成快捷鍵。"""
         try:
             cls = event.widget.winfo_class()
         except Exception:
@@ -405,6 +405,7 @@ class RecordPage:
             return
         self.episode = self._blank_episode()
         self.frames_dropped = 0
+        self._cam_warned = set()
         self._extras_warned = False
         self.record_started_at = time.monotonic()
         self.is_recording = True
@@ -498,6 +499,11 @@ class RecordPage:
             img = self.hub.processed(key)
             if img is None:
                 self.frames_dropped += 1
+                warned = self.__dict__.setdefault('_cam_warned', set())
+                if key not in warned:
+                    warned.add(key)
+                    self._log(f'⚠ 相機 {key} 沒有新畫面（線鬆了或相機當掉），這些幀不會存。'
+                              f'看 ③ 相機頁的錯誤訊息')
                 return
             frames[key] = img
 

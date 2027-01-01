@@ -412,7 +412,7 @@ def resolve_cameras(strict=False):
 
 
 def set_mapping(can=None, cameras=None):
-    """直接指定對應（openarm_gui 第三頁用），不必走拔插流程。
+    """直接指定對應（openarm_gui 設定頁用），不必走拔插流程。
 
     can     = {'left': list_can_interfaces() 的某一項, 'right': ...}
     cameras = {'side': list_cameras() 的某一項, 'left_gripper': None, ...}
@@ -730,7 +730,8 @@ def assign_cameras_by_occlusion():
     report()
 
 
-
+def assign():
+    """用拔插法指定左右臂的 CAN 轉接器。"""
     print('=' * 74)
     print('建立硬體對應表（拔插法）')
     print('=' * 74)

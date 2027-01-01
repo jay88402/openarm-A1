@@ -192,7 +192,7 @@ COMMAND_SMOOTH_ALPHA = 1.0  # 1.0 = 不濾波（有斜率限制器把關，通�
 # 部署時要放寬就用環境變數，不要改這裡的預設值：
 #   OPENARM_CMD_TIMEOUT=1.0 ros2 launch openarm_bringup deploy_smolvla.launch.py ...
 def _env_float(name, default, lo, hi):
-    """讀環境變數並限制在合理範圍。openarm_gui 第三頁的設定就是用這些變數帶進來的。
+    """讀環境變數並限制在合理範圍。openarm_gui 設定頁的參數就是用這些變數帶進來的。
     格式錯或超出範圍時用預設值 / 夾在邊界，不會讓 bridge 起不來。"""
     raw = os.environ.get(name)
     if raw is None or raw == '':
