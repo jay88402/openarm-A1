@@ -12,8 +12,9 @@ bug_report.py - 問題回報：存到本機，並上傳到 Google Drive
 
 上傳到 Google Drive 有兩種方式（見 DEPLOY.md「問題回報上傳」）：
 
-  A. Apps Script（推薦）：在 script.google.com 貼一段程式、部署成網頁應用程式，
-     把網址貼進 GUI。不用開 Google Cloud 專案，也不會每 7 天過期。
+  A. Apps Script（推薦）：把 ros2_ws/src/openarm_teleop/apps_script/openarm_bug_upload.gs 貼到
+     script.google.com、設好密碼、部署成網頁應用程式，再把網址和密碼填進 GUI。
+     不用開 Google Cloud 專案，也不會過期。多台電腦可以共用同一個網址。
      設定存在 config/bug_upload.json。
   B. Google Cloud OAuth：建立「電視和受限輸入裝置」用戶端，用手機輸入代碼授權。
      設定存在 config/google_drive.json、.google_drive_token.json。
@@ -26,7 +27,6 @@ import json
 import os
 import platform
 import re
-import secrets
 import socket
 import threading
 import time
@@ -380,61 +380,6 @@ class Drive:
 # 方式 A：Apps Script 網頁應用程式
 # ==========================================
 
-APPS_SCRIPT = r"""// OpenArm 問題回報上傳
-// 貼到 script.google.com 的新專案，取代原本的內容，然後：
-//   部署 → 新增部署作業 → 類型選「網頁應用程式」
-//   執行身分：我　　誰可以存取：任何人
-// 按「部署」並授權，把「網頁應用程式網址」貼回 OpenArm GUI 的回報頁。
-//
-// SECRET 是 GUI 產生的密碼。沒有這組密碼的人，就算拿到網址也傳不進來。
-
-const SECRET = '__SECRET__';
-const FOLDER_NAME = '__FOLDER__';
-
-function doPost(e) {
-  try {
-    const req = JSON.parse(e.postData.contents);
-    if (req.secret !== SECRET) return reply({ok: false, error: '密碼錯誤'});
-    const folder = getFolder();
-    if (req.action === 'ping') return reply({ok: true, folder: folder.getUrl()});
-    const blob = Utilities.newBlob(Utilities.base64Decode(req.data),
-                                   req.mime || 'application/octet-stream', req.name);
-    const file = folder.createFile(blob);
-    return reply({ok: true, url: file.getUrl(), folder: folder.getUrl()});
-  } catch (err) {
-    return reply({ok: false, error: String(err)});
-  }
-}
-
-function doGet() {
-  return reply({ok: true, app: 'openarm-bug-upload'});
-}
-
-function getFolder() {
-  const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const id = props.getProperty('FOLDER_ID');
-    if (id) {
-      try {
-        const f = DriveApp.getFolderById(id);
-        if (!f.isTrashed()) return f;
-      } catch (err) {}
-    }
-    const f = DriveApp.createFolder(FOLDER_NAME);
-    props.setProperty('FOLDER_ID', f.getId());
-    return f;
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function reply(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-      .setMimeType(ContentService.MimeType.JSON);
-}
-"""
 
 SCRIPT_URL_RE = re.compile(r'^https://script\.google\.com/(?:a/macros/[^/]+|macros)/s/[\w-]+/exec$')
 
@@ -459,28 +404,18 @@ class ScriptUploader:
             json.dump(data, f, indent=2, ensure_ascii=False)
         _chmod600(self.path)
 
-    def secret(self):
-        """這台電腦用的密碼，第一次呼叫時產生並存起來。"""
-        c = self.config()
-        if not c.get('secret'):
-            c['secret'] = secrets.token_urlsafe(16)
-            c['_note'] = '不要 commit 這個檔案'
-            self._write(c)
-        return c['secret']
-
-    def script_code(self, folder_name=DEFAULT_FOLDER):
-        return (APPS_SCRIPT.replace('__SECRET__', self.secret())
-                .replace('__FOLDER__', folder_name))
-
-    def save_url(self, url):
-        url = url.strip()
+    def save(self, url, secret):
+        url, secret = url.strip(), secret.strip()
         if url.endswith('/dev'):
             raise ValueError('這是測試用網址（結尾 /dev），請用部署後的網址（結尾 /exec）')
         if not SCRIPT_URL_RE.match(url):
             raise ValueError('網址格式不對，應該像 https://script.google.com/macros/s/……/exec')
+        if len(secret) < 8:
+            raise ValueError('密碼至少 8 個字元，要跟 Apps Script 裡的 SECRET 一樣')
         c = self.config()
-        c['url'] = url
-        c.pop('folder_url', None)
+        if c.get('url') != url:
+            c.pop('folder_url', None)
+        c.update(url=url, secret=secret, _note='不要 commit 這個檔案')
         self._write(c)
 
     def status(self):
@@ -491,10 +426,8 @@ class ScriptUploader:
         return self.config().get('folder_url')
 
     def clear(self):
-        c = self.config()
-        c.pop('url', None)
-        c.pop('folder_url', None)
-        self._write(c)
+        if os.path.exists(self.path):
+            os.remove(self.path)
 
     def _call(self, payload):
         c = self.config()
@@ -528,8 +461,7 @@ class ScriptUploader:
         if not r.get('ok'):
             err = r.get('error') or r
             if err == '密碼錯誤':
-                err = ('密碼錯誤：Apps Script 裡的 SECRET 跟這台電腦的不同。'
-                       '重新按「複製 Apps Script 程式碼」貼上，再部署一次')
+                err = '密碼錯誤：GUI 填的密碼跟 Apps Script 裡的 SECRET 不一樣'
             raise DriveError(str(err))
         if r.get('folder'):
             c = self.config()

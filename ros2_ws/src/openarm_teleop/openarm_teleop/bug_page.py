@@ -5,7 +5,7 @@ bug_page.py - GUI 的「回報問題」頁
 填標題和描述按送出，GUI 會自動附上：當下各步驟狀態、手臂 / 夾爪 / leader 狀態、
 bypass 與參數、最近 2000 行輸出、切到這一頁之前的畫面截圖。
 先存在本機（config/bug_reports/），再上傳到 Google Drive。上傳失敗會留著之後補傳。
-上傳方式：A. Apps Script（推薦，貼一段程式就好）　B. Google Cloud OAuth（進階）
+上傳方式：A. Apps Script（推薦，填網址和密碼）　B. Google Cloud OAuth（進階）
 也可以在任何一頁按 F12：先截圖，再跳到這一頁。
 """
 
@@ -156,30 +156,25 @@ class BugPage:
         a = tk.Frame(box, bg=BG)
         a.pack(fill=tk.X, pady=(6, 0))
         auto_wrap(tk.Label(
-            a, text='設定方式（只要做一次）：\n'
-                    '1. 按「複製 Apps Script 程式碼」\n'
-                    '2. 打開 script.google.com →「新專案」→ 全部換成剛複製的內容 → 儲存\n'
-                    '3. 「部署」→「新增部署作業」→ 類型「網頁應用程式」，'
-                    '執行身分「我」、誰可以存取「任何人」→ 部署並授權\n'
-                    '4. 把「網頁應用程式網址」貼到下面，按「儲存並測試」',
+            a, text='填入 Apps Script 的網址和密碼（密碼就是程式碼裡的 SECRET）。'
+                    '還沒部署的話，步驟見 DEPLOY.md「問題回報上傳」。',
             bg=BG, fg=FG_DIM, font=F(9), anchor=tk.W, justify=tk.LEFT)).pack(fill=tk.X)
-        row = tk.Frame(a, bg=BG)
-        row.pack(fill=tk.X, pady=(4, 0))
-        tk.Button(row, text='複製 Apps Script 程式碼', font=F(10, 'bold'), bg=INFO, fg='white',
-                  takefocus=0, command=self.copy_script).pack(side=tk.LEFT)
-        row = tk.Frame(a, bg=BG)
-        row.pack(fill=tk.X, pady=(4, 0))
-        tk.Label(row, text='網址', bg=BG, fg=FG, font=F(10), width=5,
-                 anchor=tk.W).pack(side=tk.LEFT)
-        self.url_var = tk.StringVar(value=self.script.config().get('url', ''))
-        tk.Entry(row, textvariable=self.url_var, font=F(9, mono=True), bg='#141414', fg=FG,
-                 insertbackground=FG).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        cfg = self.script.config()
+        self.url_var = tk.StringVar(value=cfg.get('url', ''))
+        self.pw_var = tk.StringVar(value=cfg.get('secret', ''))
+        for label, var, show in (('網址', self.url_var, ''), ('密碼', self.pw_var, '●')):
+            row = tk.Frame(a, bg=BG)
+            row.pack(fill=tk.X, pady=(4, 0))
+            tk.Label(row, text=label, bg=BG, fg=FG, font=F(10), width=5,
+                     anchor=tk.W).pack(side=tk.LEFT)
+            tk.Entry(row, textvariable=var, show=show, font=F(9, mono=True), bg='#141414',
+                     fg=FG, insertbackground=FG).pack(side=tk.LEFT, fill=tk.X, expand=True)
         row = tk.Frame(a, bg=BG)
         row.pack(fill=tk.X, pady=(4, 0))
         self.test_btn = tk.Button(row, text='儲存並測試', font=F(10, 'bold'), bg=OK, fg='white',
                                   takefocus=0, command=self.save_script_url)
         self.test_btn.pack(side=tk.LEFT)
-        tk.Button(row, text='清除網址', font=F(10), bg='#5a5a5a', fg=FG, takefocus=0,
+        tk.Button(row, text='清除', font=F(10), bg='#5a5a5a', fg=FG, takefocus=0,
                   command=self.clear_script_url).pack(side=tk.LEFT, padx=(8, 0))
         self.adv_btn = tk.Button(row, text='進階：改用 Google Cloud OAuth', font=F(9),
                                  bg='#3a3a3a', fg=FG_DIM, takefocus=0, command=self._toggle_adv)
@@ -226,29 +221,9 @@ class BugPage:
 
     # ---- 方式 A ----
 
-    def copy_script(self):
-        code = self.script.script_code()
-        path = os.path.join(bug_report.config_dir(), 'openarm_bug_upload.gs')
-        try:
-            with open(path, 'w') as fp:
-                fp.write(code)
-        except Exception:
-            path = None
-        try:
-            root = self.parent.winfo_toplevel()
-            root.clipboard_clear()
-            root.clipboard_append(code)
-            root.update_idletasks()
-            msg = '✓ 已複製到剪貼簿，貼到 script.google.com 的新專案。'
-        except Exception:
-            msg = '剪貼簿無法使用。'
-        if path:
-            msg += f'\n（程式碼也存在 {path}，剪貼簿不能用時可以打開這個檔案複製）'
-        self.form_msg.config(text=msg, fg=OK)
-
     def save_script_url(self):
         try:
-            self.script.save_url(self.url_var.get())
+            self.script.save(self.url_var.get(), self.pw_var.get())
         except ValueError as e:
             self.form_msg.config(text=f'✗ {e}', fg=BAD)
             return
@@ -268,7 +243,8 @@ class BugPage:
     def clear_script_url(self):
         self.script.clear()
         self.url_var.set('')
-        self._msg = ('已清除 Apps Script 網址', FG_DIM)
+        self.pw_var.set('')
+        self._msg = ('已清除 Apps Script 設定', FG_DIM)
 
     def _build_list(self, f):
         box = ttk.LabelFrame(f, text='回報紀錄（新的在上面）', padding=6)

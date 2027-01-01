@@ -52,4 +52,3 @@ ros2_ws/config/bug_reports/
 ros2_ws/config/google_drive.json
 ros2_ws/config/.google_drive_token.json
 ros2_ws/config/bug_upload.json
-ros2_ws/config/openarm_bug_upload.gs

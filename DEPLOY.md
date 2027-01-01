@@ -200,26 +200,30 @@ ros2 run openarm_teleop setup_u2d2_udev
 
 ### 方式 A：Apps Script（推薦）
 
-不用開 Google Cloud 專案，也不會過期。
+不用開 Google Cloud 專案，也不會過期。部署一次，所有電腦共用同一個網址和密碼。
 
-1. GUI 回報頁按「**複製 Apps Script 程式碼**」。程式碼裡已經填好這台電腦的密碼。
-2. 打開 <https://script.google.com/>，按「新專案」，把內容全部換成剛複製的程式碼，按儲存。
+**已經部署過**：在 GUI 回報頁填入網址和密碼，按「**儲存並測試**」就好。
+
+**第一次部署**：
+
+1. 打開 <https://script.google.com/>，按「新專案」，把內容全部換成
+   `ros2_ws/src/openarm_teleop/apps_script/openarm_bug_upload.gs`。
+2. 把 `SECRET` 改成你自己的密碼（至少 8 個字元），按儲存。
 3. 按「部署」→「新增部署作業」→ 齒輪選「**網頁應用程式**」：
    - 執行身分：**我**
    - 誰可以存取：**任何人**
 4. 按「部署」，第一次會要你授權，選自己的帳號。出現「Google 尚未驗證這個應用程式」時，
    按「進階」→「前往（不安全）」→「允許」。這是自己寫、沒送審的程式都會出現的提示。
-5. 複製「網頁應用程式網址」（結尾是 `/exec`），貼到 GUI 的網址欄，按「**儲存並測試**」。
+5. 複製「網頁應用程式網址」（結尾是 `/exec`），和密碼一起填進 GUI，按「儲存並測試」。
 
 測試成功後，雲端硬碟會出現「OpenArm 問題回報」資料夾，每筆回報上傳一個 `.md` 和一個 `.zip`。
 要給其他人看，在 Drive 上分享這個資料夾。
 
 - 「誰可以存取」選「任何人」是讓 GUI 不用登入就能傳檔，沒有密碼的人傳不進來。
-  網址和密碼不要貼到公開的地方。
+  網址和密碼不要貼到公開的地方，也不要把改過密碼的 `.gs` commit 回 repo。
 - 學校或公司帳號可能不允許選「任何人」。不行的話改用個人 Gmail 帳號部署。
-- 之後修改 Apps Script 程式碼，要「管理部署作業」→ 編輯 → 版本選「新版本」，網址不會變。
-- 換電腦時：新電腦的密碼不同，要重新複製程式碼、貼上、部署新版本；
-  或把舊電腦的 `ros2_ws/config/bug_upload.json` 複製過去，就能沿用同一個網址。
+- 修改 Apps Script 程式碼後，要「管理部署作業」→ 編輯 → 版本選「新版本」，網址不會變。
+- 網址和密碼存在 `ros2_ws/config/bug_upload.json`。換電腦時複製這個檔案，或在 GUI 重新填。
 
 ### 方式 B：Google Cloud OAuth（進階）
 
@@ -232,7 +236,7 @@ ros2 run openarm_teleop setup_u2d2_udev
 3. 建立 OAuth 用戶端，類型選「**電視和受限輸入裝置**」。
 4. 在 GUI 貼上用戶端 ID 和密鑰，按「連結 Google Drive」，用手機打開網址、輸入代碼、同意。
 
-設定檔（`bug_upload.json`、`openarm_bug_upload.gs`、`google_drive.json`、`.google_drive_token.json`）
+設定檔（`bug_upload.json`、`google_drive.json`、`.google_drive_token.json`）
 都在 `ros2_ws/config/`，已經列在 `.gitignore`，不要 commit。
 
 ## Windows / WSL2

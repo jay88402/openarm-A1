@@ -22,7 +22,8 @@
   每支相機可以設定方向，錄製也套用；點畫面放大，點空白處還原；列出偵測到的所有相機裝置。
 - **⑤ 回報問題頁**：自動附上步驟狀態、手臂 / 夾爪 / leader 狀態、設定、最近 2000 行 log、截圖。
   先存本機，再上傳到 Google Drive，沒網路時之後補傳。任何一頁按 F12 截圖回報。
-  上傳方式：A. Apps Script（推薦，GUI 產生程式碼，貼到 script.google.com 部署即可，不會過期）；
+  上傳方式：A. Apps Script（推薦，部署 `apps_script/openarm_bug_upload.gs` 一次，
+  各電腦在 GUI 填網址和密碼，不會過期）；
   B. Google Cloud OAuth（進階，只用 drive.file 權限）。
 - `--check` 在 WSL2 上會列出缺少的核心功能（SocketCAN、UVC）。
 
